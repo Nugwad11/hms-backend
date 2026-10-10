@@ -14,9 +14,10 @@
  */
 import { keysetWhere, toEnvelope, type Paginated, type SortField } from "../../shared/pagination.js";
 import { requireFacilityId } from "../../platform/db/request-context.js";
-import { withReadTransaction } from "../../platform/db/transaction.js";
-import { findPage, type AppointmentRow } from "./repository.js";
-import type { AppointmentListQuery, AppointmentWire } from "./schemas.js";
+import { runInTransaction, withReadTransaction } from "../../platform/db/transaction.js";
+import { NotFoundError } from "../../platform/errors/index.js";
+import { appointmentInclude, findPage, type AppointmentRow } from "./repository.js";
+import type { AppointmentCreateInput, AppointmentListQuery, AppointmentWire } from "./schemas.js";
 
 /** Patient EMR ids are `EMR/YY/MM/NNNN` — matches `patientEmrIdSchema`. */
 const PATIENT_EMR_ID = /^EMR\/\d{2}\/\d{2}\/\d{4}$/;
@@ -107,4 +108,81 @@ export function listAppointments(query: AppointmentListQuery): Promise<Paginated
 /** `GET /api/v1/appointments/loss-follow-ups` — missed appointments to chase. */
 export function listMissedAppointments(query: AppointmentListQuery): Promise<Paginated<AppointmentWire>> {
   return pageAppointments(query, { state: "Missed" });
+}
+
+function createAppointmentId(startsAt: Date, rows: readonly { appointmentId: string }[]): string {
+  const iso = startsAt.toISOString();
+  const prefix = `APT/${iso.slice(2, 4)}/${iso.slice(5, 7)}/`;
+  const highest = rows.reduce((max, row) => {
+    const match = row.appointmentId.match(/^APT\/\d{2}\/\d{2}\/([0-9]{4})$/);
+    if (match === null) return max;
+    return Math.max(max, Number(match[1]));
+  }, 101);
+  return `${prefix}${String(highest + 1).padStart(4, "0")}`;
+}
+
+/** `POST /api/v1/appointments` — create a booking for a live patient. */
+export async function createAppointment(input: AppointmentCreateInput): Promise<AppointmentWire> {
+  const facilityId = requireFacilityId();
+
+  return runInTransaction(async (tx) => {
+    const patient = await tx.patient.findFirst({
+      where: { facilityId, emrId: input.patientEmrId, deletedAt: null },
+    });
+    if (patient === null) throw new NotFoundError("Patient", input.patientEmrId);
+
+    if (input.clinicId !== undefined) {
+      const clinic = await tx.clinic.findMany({ where: { facilityId, id: input.clinicId } });
+      if (clinic.length === 0) throw new NotFoundError("Clinic", input.clinicId);
+    }
+
+    if (input.clinicianId !== undefined) {
+      const clinician = await tx.user.findUnique({ where: { id: input.clinicianId } });
+      if (clinician === null) throw new NotFoundError("Clinician", input.clinicianId);
+    }
+
+    if (input.roomResourceId !== undefined) {
+      const room = await tx.resource.findMany({ where: { facilityId, id: input.roomResourceId } });
+      if (room.length === 0) throw new NotFoundError("Room", input.roomResourceId);
+    }
+
+    const startsAt = new Date(input.startsAt);
+    const durationMinutes = input.durationMinutes ?? 20;
+    const existingRows = await tx.appointment.findMany({ where: { facilityId } });
+    const appointmentId = createAppointmentId(startsAt, existingRows);
+
+    const created = await tx.appointment.create({
+      data: {
+        facilityId,
+        appointmentId,
+        patientId: patient.id,
+        clinicId: input.clinicId ?? null,
+        clinicianId: input.clinicianId ?? null,
+        roomResourceId: input.roomResourceId ?? null,
+        department: input.department ?? null,
+        appointmentType: input.appointmentType,
+        state: input.state ?? "Confirmed",
+        startsAt,
+        endsAt: new Date(startsAt.getTime() + durationMinutes * 60_000),
+        durationMinutes,
+        walkIn: input.walkIn ?? false,
+        referredBy: input.referredBy ?? null,
+        referralCompanyId: input.referralCompanyId ?? null,
+        checkedIn: false,
+        checkedInAt: null,
+        cancelledAt: null,
+        cancelReason: null,
+        notes: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    });
+
+    const saved = await tx.appointment.findFirst({
+      where: { id: created.id },
+      include: appointmentInclude,
+    });
+    if (saved === null) throw new Error("Failed to load created appointment");
+    return toAppointmentWire(saved);
+  }, { facilityId });
 }

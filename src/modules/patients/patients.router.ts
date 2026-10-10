@@ -10,23 +10,31 @@
  * rejoins it before the EMR pattern is validated.
  *
  * The empty wildcard does not match the bare `/patients` (the probe shows
- * `/patients` itself is unaffected), and this route is registered after the
- * literal list route, so there is no shadowing.
+ * `/patients` itself is unaffected), and the `/` list route and `/search`
+ * literal routes are registered first, so there is no shadowing. `/search`
+ * **must** precede the wildcard: `*emrId` would otherwise match `/search` as a
+ * single segment, and `patientParamsSchema` would reject the non-EMR id with a
+ * 422 before the literal route could answer.
  *
  * ## Permission
  *
- * Both routes sit in the authenticated group (`router.ts` applies
- * `authenticate` + `requireTenant`) and demand `patients:read` themselves. The
+ * Every route sits in the authenticated group (`router.ts` applies
+ * `authenticate` + `requireTenant`) and demands `patients:read` itself. The
  * bearable-read rule is relaxed here the way the guide's module headers do:
  * patient demographics are the least sensitive records in the system and the
  * registration desk cannot do its job on a write-only subset.
  */
 import { Router } from "express";
-import { ok, sendPaginated } from "../../http/response.js";
+import { created, ok, sendPaginated } from "../../http/response.js";
 import { requirePermission } from "../../http/middleware/require-permission.js";
 import { validate } from "../../http/middleware/validate.js";
-import { getPatient, listPatients } from "./service.js";
-import { patientParamsSchema, patientsListQuerySchema } from "./schemas.js";
+import { createPatient, getPatient, listPatients, searchPatients } from "./service.js";
+import {
+  createPatientSchema,
+  patientParamsSchema,
+  patientSearchQuerySchema,
+  patientsListQuerySchema,
+} from "./schemas.js";
 
 const router = Router();
 
@@ -36,6 +44,28 @@ router.get(
   validate({ query: patientsListQuerySchema }),
   async (req, res) => {
     sendPaginated(res, await listPatients(patientsListQuerySchema.parse(req.query)));
+  },
+);
+
+router.post(
+  "/",
+  requirePermission("patients:write"),
+  validate({ body: createPatientSchema }),
+  async (req, res) => {
+    const data = createPatientSchema.parse(req.body);
+    const result = await createPatient(data);
+    created(res, result, `/api/v1/patients/${encodeURIComponent(result.emrId)}`);
+  },
+);
+
+// Before `/*emrId`: the wildcard would swallow the literal `/search` and reject
+// it as a malformed EMR id (see the header comment).
+router.get(
+  "/search",
+  requirePermission("patients:read"),
+  validate({ query: patientSearchQuerySchema }),
+  async (req, res) => {
+    ok(res, await searchPatients(patientSearchQuerySchema.parse(req.query)));
   },
 );
 

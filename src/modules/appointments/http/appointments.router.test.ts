@@ -80,6 +80,24 @@ function receptionist(overrides: Partial<FakeUser> = {}): FakeUser {
   });
 }
 
+function receptionistWithWrite(overrides: Partial<FakeUser> = {}): FakeUser {
+  return receptionist({
+    roleBindings: [
+      {
+        role: {
+          id: "role-1",
+          key: "receptionist",
+          rolePermissions: [
+            { permission: { key: "scheduling:read" } },
+            { permission: { key: "scheduling:write" } },
+          ],
+        },
+      },
+    ],
+    ...overrides,
+  });
+}
+
 /** A bearer token for `user` at `FAC_1`, `pv` matching its seeded permissions. */
 function bearerFor(user: FakeUser, sessionId: string): Promise<string> {
   const roleKeys = user.roleBindings.flatMap((b) => (b.role ? [b.role.key] : []));
@@ -200,14 +218,14 @@ describe("GET /appointments", () => {
     expect(res.status).toBe(403);
   });
 
-  it("answers 405 with Allow for a method the resource does not expose", async () => {
+  it("answers 400 when the POST body is empty", async () => {
     const { user, session } = seedReady([fakeAppointment({ id: "a-1" })]);
     const bearer = await bearerFor(user, session.id);
 
     const res = await request(app).post(BASE).set("Authorization", `Bearer ${bearer}`);
 
-    expect(res.status).toBe(405);
-    expect(res.get("Allow")).toContain("GET");
+    expect(res.status).toBe(400);
+    expect(problem(res).code).toBe("bad_request");
   });
 });
 
@@ -237,5 +255,78 @@ describe("GET /appointments/loss-follow-ups", () => {
     expect(res.status).toBe(200);
     const page = body<Paginated<AppointmentWire>>(res);
     expect(page.data.map((a) => a.id)).toEqual(["APT/16/05/0101", "APT/16/05/0103"]);
+  });
+});
+
+/* ----------------------------------------------------------- create booking */
+
+describe("POST /appointments", () => {
+  it("creates a confirmed appointment and returns the created wire record", async () => {
+    const user = receptionistWithWrite();
+    const session = fakeSession({ id: SESSION_ID, userId: "u-1", facilityId: FAC_1 });
+    db.reset({
+      users: [user, fakeUser({ id: "u-2", firstName: "Aminu", lastName: "Okonkwo", title: "Dr." })],
+      memberships: [fakeMembership("u-1", FAC_1, { isDefault: true })],
+      sessions: [session],
+      patients: [fakePatient({ facilityId: FAC_1, emrId: "EMR/16/05/0002" })],
+      clinics: [fakeClinic({ facilityId: FAC_1, id: "cl-1", name: "General Outpatient" })],
+      resources: [fakeResource({ facilityId: FAC_1, id: "res-1", name: "Consulting room 3" })],
+    });
+    const bearer = await bearerFor(user, session.id);
+
+    const res = await request(app)
+      .post(BASE)
+      .set("Authorization", `Bearer ${bearer}`)
+      .send({
+        patientEmrId: "EMR/16/05/0002",
+        clinicId: "cl-1",
+        clinicianId: "u-2",
+        roomResourceId: "res-1",
+        department: "GOPD",
+        appointmentType: "Follow up visit",
+        state: "Confirmed",
+        startsAt: "2016-05-04T10:00:00.000Z",
+        durationMinutes: 20,
+        walkIn: false,
+      });
+
+    expect(res.status).toBe(201);
+    expect(res.body.data.patientEmrId).toBe("EMR/16/05/0002");
+    expect(res.body.data.clinic).toBe("General Outpatient");
+    expect(res.body.data.state).toBe("Confirmed");
+    expect(res.body.data.id).toMatch(/^APT\/16\/05\//);
+  });
+
+  it("answers 403 when the actor lacks scheduling:write", async () => {
+    const user = receptionist({
+      roleBindings: [
+        {
+          role: {
+            id: "role-nurse",
+            key: "nurse",
+            rolePermissions: [{ permission: { key: "scheduling:read" } }],
+          },
+        },
+      ],
+    });
+    const session = fakeSession({ id: SESSION_ID, userId: "u-1", facilityId: FAC_1 });
+    db.reset({
+      users: [user],
+      memberships: [fakeMembership("u-1", FAC_1, { isDefault: true })],
+      sessions: [session],
+      patients: [fakePatient({ facilityId: FAC_1 })],
+    });
+    const bearer = await bearerFor(user, session.id);
+
+    const res = await request(app)
+      .post(BASE)
+      .set("Authorization", `Bearer ${bearer}`)
+      .send({
+        patientEmrId: "EMR/16/05/0001",
+        appointmentType: "Regular visit",
+        startsAt: "2016-05-04T11:00:00.000Z",
+      });
+
+    expect(res.status).toBe(403);
   });
 });

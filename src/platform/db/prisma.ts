@@ -80,6 +80,9 @@ const TENANT_SCOPED = new Set([
   "ResourceBooking",
   "Ward",
   "Bed",
+  // Admin module reference data.
+  "Department",
+  "UserCategory",
 ]);
 
 /** Read operations that need the filter injected. */

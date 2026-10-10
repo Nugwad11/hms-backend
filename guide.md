@@ -1898,7 +1898,7 @@ Base path: `API_BASE_PATH` = `/api/v1`. All endpoints below are **relative to th
 > views of larger tables. Bare-array endpoints return plain `{ data }` — **not** `Paginated`.
 > Getting this wrong breaks `frontend.map()` on the first render.
 
-### 8.4 Live endpoints (46 routes — tested)
+### 8.4 Live endpoints (47 routes — tested)
 
 **Unauthenticated**
 
@@ -1922,6 +1922,7 @@ Base path: `API_BASE_PATH` = `/api/v1`. All endpoints below are **relative to th
 |---|---|---|---|
 | `GET` | `/patients` | `patients:read` | keyset, newest-registered first |
 | `GET` | `/patients/*emrId` | `patients:read` | 4-segment EMR id |
+| `GET` | `/patients/search` | `patients:read` | §7.4 ranked hits, `?q=` required, max 8 — registered before the `*emrId` wildcard |
 | `GET` | `/appointments` | `appointments:read` | chronological |
 | `GET` | `/appointments/loss-follow-ups` | `appointments:read` | `state === "Missed"` |
 | `GET` | `/encounters` | `encounters:read` | open-first ordering |
@@ -2730,7 +2731,7 @@ The frontend's own module header makes this contractually safe:
 
 | Change | Why |
 |---|---|
-| `PatientRef` search moves server-side | The 8-result ranked combobox (§7.4) must query `/patients/search?q=`, not filter a client array |
+| ~~`PatientRef` search moves server-side~~ ✅ | **Done (BUILD_STATUS.md, "The patients module").** The 8-result ranked combobox (§7.4) now queries `GET /api/v1/patients/search?q=`, not a client array — ladder reproduced server-side, `?q=` required, max 8 hits. |
 | `NEXT_PUBLIC_API_URL` in `next.config.ts` | Currently no env plumbing |
 | Error handling UI | Today every failure path renders the empty state, because nothing can fail |
 

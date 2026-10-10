@@ -14,11 +14,12 @@
  * the read half of the scheduling permission pair.
  */
 import { Router } from "express";
-import { sendPaginated } from "../../http/response.js";
+import { created, sendPaginated } from "../../http/response.js";
+import { requireJsonBody } from "../../http/middleware/not-found.js";
 import { requirePermission } from "../../http/middleware/require-permission.js";
 import { validate } from "../../http/middleware/validate.js";
-import { listAppointments, listMissedAppointments } from "./service.js";
-import { appointmentsListQuerySchema } from "./schemas.js";
+import { createAppointment, listAppointments, listMissedAppointments } from "./service.js";
+import { appointmentCreateSchema, appointmentsListQuerySchema } from "./schemas.js";
 
 const router = Router();
 
@@ -37,6 +38,18 @@ router.get(
   validate({ query: appointmentsListQuerySchema }),
   async (req, res) => {
     sendPaginated(res, await listMissedAppointments(appointmentsListQuerySchema.parse(req.query)));
+  },
+);
+
+router.post(
+  "/",
+  requirePermission("scheduling:write"),
+  requireJsonBody,
+  validate({ body: appointmentCreateSchema }),
+  async (req, res) => {
+    const payload = appointmentCreateSchema.parse(req.body);
+    const record = await createAppointment(payload);
+    created(res, record, `${req.baseUrl}/${record.id}`);
   },
 );
 

@@ -6,7 +6,8 @@
  * `:emrId` could not match a four-segment EMR id and the difference is precisely
  * what a regression would silently reinstate. Trailing-slash and malformed-id
  * requests prove the param rejoin + validation rejects what the URL shape alone
- * would otherwise accept.
+ * would otherwise accept. The `/search` literal route is pinned **before** the
+ * wildcard: a wildcard that shadows it would 422 every well-formed search.
  */
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
@@ -30,7 +31,7 @@ import {
   type FakePatientRow,
   type FakeUser,
 } from "../../../test-support/fake-db.js";
-import type { PatientWire } from "../schemas.js";
+import type { PatientSearchHitWire, PatientWire } from "../schemas.js";
 
 vi.mock("../../../platform/db/prisma.js", async (importOriginal) => {
   const actual = await importOriginal<typeof PrismaModule>();
@@ -267,5 +268,86 @@ describe("GET /patients/:emrId", () => {
 
     expect(res.status).toBe(405);
     expect(res.get("Allow")).toContain("GET");
+  });
+});
+
+/* --------------------------------------------------------------- the search */
+
+describe("GET /patients/search", () => {
+  it("answers 401 for an anonymous request", async () => {
+    const res = await request(app).get(`${BASE}/search?q=EMR/16/05/0001`);
+    expect(res.status).toBe(401);
+  });
+
+  it("answers 403 for a user without patients:read", async () => {
+    const user = receptionist({ roleBindings: [] });
+    const session = fakeSession({ id: SESSION_ID, userId: "u-1", facilityId: FAC_1 });
+    db.reset({
+      users: [user],
+      memberships: [fakeMembership("u-1", FAC_1, { isDefault: true })],
+      sessions: [session],
+    });
+    const bearer = await authFor(user, session.id);
+
+    const res = await request(app)
+      .get(`${BASE}/search?q=EMR/16/05/0001`)
+      .set("Authorization", `Bearer ${bearer}`);
+
+    expect(res.status).toBe(403);
+    expect(problem(res).code).toBe("forbidden");
+  });
+
+  it("answers 422 when q is missing or blank", async () => {
+    const { user, session } = seedReady();
+    const bearer = await authFor(user, session.id);
+
+    for (const suffix of ["", "?q=", "?q=%20%20"]) {
+      const res = await request(app)
+        .get(`${BASE}/search${suffix}`)
+        .set("Authorization", `Bearer ${bearer}`);
+      expect(res.status).toBe(422);
+      expect(problem(res).code).toBe("validation_failed");
+    }
+  });
+
+  it("serves ranked hits over the literal /search route, not the *emrId wildcard", async () => {
+    // Regression pin: `*emrId` matches `/search` as a single segment and the
+    // params schema would reject "search" with a 422. The literal route must be
+    // registered first.
+    const { user, session } = seedReady([
+      fakePatient({ id: "p-1", facilityId: FAC_1 }),
+      fakePatient({ id: "p-2", facilityId: FAC_1, emrId: "EMR/16/05/0002" }),
+    ]);
+    const bearer = await authFor(user, session.id);
+
+    const res = await request(app)
+      .get(`${BASE}/search?q=EMR/16/05/0001`)
+      .set("Authorization", `Bearer ${bearer}`);
+
+    expect(res.status).toBe(200);
+    const hits = data<PatientSearchHitWire[]>(res);
+    expect(hits.map((h) => h.emrId)).toEqual(["EMR/16/05/0001"]);
+    expect(hits[0]).toMatchObject({
+      name: "Amara Okonkwo",
+      sex: "Female",
+      phone: "+234 803 441 2287",
+      billingProfile: "Insurance",
+      outstandingBalance: 148250,
+    });
+    expect(hits[0]?.age).toBeTypeOf("number");
+  });
+
+  it("never reveals another facility's patients through search", async () => {
+    const { user, session } = seedReady([
+      fakePatient({ id: "p-9", facilityId: FAC_2 }),
+    ]);
+    const bearer = await authFor(user, session.id);
+
+    const res = await request(app)
+      .get(`${BASE}/search?q=EMR/16/05/0001`)
+      .set("Authorization", `Bearer ${bearer}`);
+
+    expect(res.status).toBe(200);
+    expect(data<PatientSearchHitWire[]>(res)).toEqual([]);
   });
 });

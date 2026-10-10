@@ -87,6 +87,7 @@ import { antenatalRouter } from "../modules/antenatal/antenatal.module.js";
 import { medicalReportsRouter } from "../modules/medical-reports/medical-reports.module.js";
 import { referralsRouter } from "../modules/referrals/referrals.module.js";
 import { alertsRouter, dashboardRouter } from "../modules/dashboard/dashboard.module.js";
+import { adminRouter, invitationsRouter } from "../modules/admin/admin.module.js";
 import { metaRouter } from "./routes/meta.js";
 
 /**
@@ -121,6 +122,11 @@ export function rootRouter(): Router {
   // request presents a refresh token, not an access token, by definition — so the
   // module lives here and applies `authenticate` per route for the rest.
   mount(router, "/auth", authRouter());
+
+  // §9.1 user onboarding. An invitee holds no account yet, so the invitation
+  // token in the path is the credential and the module lives in the public
+  // group. The token is single-use; the accept handler consumes it.
+  mount(router, "/invitations", invitationsRouter());
 
   /* -------------------------------------------------------- authenticated API */
 
@@ -211,6 +217,10 @@ export function rootRouter(): Router {
   // and the topbar alert feed; aggregated reads behind `dashboard:read`.
   mount(authenticated, "/dashboard",          dashboardRouter());
   mount(authenticated, "/alerts",             alertsRouter());
+  // Admin (task 7.17) — staff, departments, user categories, roles and
+  // permissions. Route-level guards split along `admin:manage_users` and
+  // `admin:manage_roles`; the group has already applied `authenticate`.
+  mount(authenticated, "/admin",              adminRouter());
 
   router.use(authenticated);
 

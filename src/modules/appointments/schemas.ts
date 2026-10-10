@@ -58,3 +58,22 @@ export interface AppointmentWire {
   referralCompany?: string;
   checkedIn: boolean;
 }
+
+export const appointmentCreateSchema = z
+  .object({
+    patientEmrId: patientEmrIdSchema,
+    clinicId: z.string().min(1).optional(),
+    clinicianId: z.string().min(1).optional(),
+    roomResourceId: z.string().min(1).optional(),
+    department: z.string().trim().min(1).max(120).optional(),
+    appointmentType: z.enum(["Regular visit", "Follow up visit", "Investigation review"]),
+    state: z.enum(["Confirmed", "Unconfirmed", "Missed"]).default("Confirmed"),
+    startsAt: z.coerce.date(),
+    durationMinutes: z.coerce.number().int().min(5).max(480).default(20),
+    walkIn: z.coerce.boolean().default(false),
+    referredBy: z.string().trim().max(120).optional(),
+    referralCompanyId: z.string().min(1).optional(),
+  })
+  .strip();
+
+export type AppointmentCreateInput = z.infer<typeof appointmentCreateSchema>;

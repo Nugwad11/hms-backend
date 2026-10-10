@@ -67,7 +67,8 @@ Nothing is under version control: this workspace is not a git repository, so the
 | 7.14 | Antenatal (read surface) | ✅ done | — | `src/modules/antenatal` — `GET /api/v1/antenatal` behind `antenatal:read`, plain `{ data }` list, `?patient=` (EMR id or UUID, ADR-004). The contract carries **no `id`** — the row UUID never crosses the wire. `lmp` / `edd` are `@db.Date` and serialise `YYYY-MM-DD`; `obstetrician` is the denormalised `obstetricianName`; optional fields omit, never null. Ordering `bookedAt DESC, id DESC`. Read-only — `antenatal:write` guards nothing yet; booking, visits and outcome recorded as gaps. 13 tests (7 service + 6 HTTP); gate green at 42 files / 763 tests — see below. |
 | 7.15 | Medical reports (read surface) | ✅ done | — | `src/modules/medical-reports` — `GET /api/v1/medical-reports` behind `medical_reports:read`, plain `{ data }` list, `?patient=` (EMR id or UUID, ADR-004). Wire `id` is the `MR/YY/MM/NNNN` business id; `referralCompany` is the resolved relation's `name` (distinct from the free-text `referredBy`); the nested `notes[]` carry row-UUID ids and `at` ascending, omitted when empty. Ordering `requestedAt DESC, id DESC` (the mock array is unordered — divergence recorded). Read-only — no `medical_reports:write` permission exists yet; approve / note / release recorded as gaps. 14 tests (8 service + 6 HTTP); gate green at 44 files / 777 tests — see below. |
 | 7.16 | Referrals (read surface) | ✅ done | — | `src/modules/referrals` — `GET /api/v1/referrals` behind `referrals:read`, plain `{ data }` list. Wire `id` is the **row UUID** (no business-id column, §1.6 registers no referral series — the mock's `RF-01` was a placeholder); `companyId` / `companyName` come from the required `company` relation. Ordering `createdAt DESC, id DESC`. No `?patient=` (the contract exposes no patient identity). Read-only — `referrals:write` and the import job guard nothing yet. 8 tests (3 service + 5 HTTP); gate green at 46 files / 785 tests — see below. |
-| 7.x | Domain modules | ✅ read surface complete | — | scheduling ✅ (7.2) + reference lists ✅ (7.3) + encounters ✅ (7.4) + inpatient ✅ (7.5) + nursing ✅ (7.6) + laboratory ✅ (7.7) + imaging ✅ (7.8) + pharmacy ✅ (7.9) + procedures ✅ (7.10) + consumables ✅ (7.11) + billing ✅ (7.12) + physiotherapy ✅ (7.13) + antenatal ✅ (7.14) + medical-reports ✅ (7.15) + referrals ✅ (7.16). Every §1.2 read list is live; the write flows remain. |
+| 7.17 | Patient search (ranked combobox) | ✅ done | — | `GET /api/v1/patients/search?q=` behind `patients:read`. The §7.4 ladder (EMR exact 100 → EMR ends 80 → phone tail 70 → name starts 60 → name contains 50 → token starts 40) reproduces the shell combobox's ranking server-side; candidate read is the substring family, ranked in the service, capped at 8. **Route order matters:** the literal `/search` is registered before the `*emrId` wildcard or it would be swallowed and 422 (pinned by an HTTP test). Two fake-db operators (`contains` + the `mode: "insensitive"` modifier) added because the candidate query is the first real user of them. Divergences: pg_trgm similarity (`full_name % q`) not expressible in Prisma (candidate set is strict substring), and `age` uses the server clock pending `/meta/today`. Also fixed pre-existing typecheck drift: `createFakeDb` never initialised the 7 later-added state fields, and `metadata` was `unknown \| null` (redundant). 12 tests (7 service + 5 HTTP); gate green at 48 files / 828 tests — see "The patients module" below. |
+| 7.x | Domain modules | ✅ read surface complete | — | scheduling ✅ (7.2) + reference lists ✅ (7.3) + encounters ✅ (7.4) + inpatient ✅ (7.5) + nursing ✅ (7.6) + laboratory ✅ (7.7) + imaging ✅ (7.8) + pharmacy ✅ (7.9) + procedures ✅ (7.10) + consumables ✅ (7.11) + billing ✅ (7.12) + physiotherapy ✅ (7.13) + antenatal ✅ (7.14) + medical-reports ✅ (7.15) + referrals ✅ (7.16) + **patient search ✅ (7.17)**. Every §1.2 read list is live; the write flows remain. |
 | 8.x | Dashboard + meta | ✅ done | — | `src/modules/dashboard` — `GET /api/v1/dashboard/summary` (23 KPIs, not the guide's 22), `GET /api/v1/dashboard/nav-counts` (8 route depths) and `GET /api/v1/alerts` (4-branch feed), all behind `dashboard:read`, plain `{ data }` objects/arrays. `/meta/today` was already served by `metaRouter` (task 6.x). 28 tests (15 service + 13 HTTP); gate green at 48 files / 813 tests — see "The dashboard module" below. |
 | 9.x | Health, metrics, deploy | ✅ verification complete | — | `ecosystem.config.cjs` ✅ + `scripts/backup-db.ps1` ✅ (this turn). Routes already shipped under 6.7: `/healthz`, `/readyz` (§5.8), `/metrics` (own port), `/meta/config`, `/meta/today`. What was left — applying the 4 migrations, the live-DB `/readyz` probe, RLS checks — is now **done**. `npm run db:deploy` and `npm run db:verify` both green; every behavioural RLS probe runs as `hms_app` and passes (see *The 0004 role*). Still blocked on user-supplied seed passwords (9.3) and `PGPASSWORD` for backups (9.7). |
 
@@ -77,7 +78,7 @@ Nothing is under version control: this workspace is not a git repository, so the
 |---|---|
 | `npm run lint` | 0 errors, 0 warnings (`--max-warnings 0`) |
 | `npm run typecheck` | clean (`tsc --noEmit`) |
-| `npm run test` | **816 / 816 passing** across 48 files (~41s) |
+| `npm run test` | **828 / 828 passing** across 48 files (~41s) |
 | `npm run db:generate` | 4 migrations emitted, drift check green |
 | `npm run db:deploy` | **green** — 0001–0004 applied to Neon, "No pending migrations to apply" |
 | `npm run db:verify` | **17 / 17 checks PASS** — including both behavioural RLS probes (resolver raise + cross-tenant isolation, both as `hms_app`), exclusion constraint, append-only audit, and the 0004 role catalog |
@@ -447,6 +448,40 @@ under `requirePermission("patients:read")`.
 | Same EMR id at another facility is a 404 | `Patient` is in `UNIQUE_WITHIN_TENANT`, so reads use `findFirst` with `{ facilityId, emrId, deletedAt: null }` — never `findUnique` — and the other facility's record is deliberately unknowable (tested). |
 | Deleted patients never surface | `deletedAt: null` is part of the base `where` on both read paths. |
 | Profile route rejects `/id/` (trailing slash) | The slash adds an empty fifth segment to the wildcard array, which the rejoin then fails against 422 — good: the URL shape alone would otherwise swallow it. |
+
+### Patient search (7.17) — `GET /api/v1/patients/search?q=`
+
+§7.4's ranked combobox now queries the API instead of filtering a client array
+(guide C.2). The endpoint reproduces the frontend's ladder exactly, server-side:
+
+| Tier | Condition | Score |
+|---|---|---|
+| 1 | `emrId` equals `q` (case-insensitive) | 100 |
+| 2 | `emrId` ends with `q` | 80 |
+| 3 | whitespace-normalised `phone` ends with the normalised query (≥ 4 digits) | 70 |
+| 4 | `name` starts with `q` | 60 |
+| 5 | `name` contains `q` | 50 |
+| 6 | any name token starts with `q` | 40 |
+
+The response is **not** `PatientWire` — it is the combobox's `PatientRef`
+(`{ emrId, name, sex, age, phone, billingProfile, outstandingBalance }`), capped
+at 8 hits, sorted score → name → EMR id. Hits never carry the allergens include.
+
+| Decision | Detail |
+|---|---|
+| Literal `/search` precedes the `*emrId` wildcard | The wildcard matches `/search` as one segment ("search" fails the EMR pattern → 422). Registered first + pinned by an HTTP test so a later reorder cannot silently 422 every search. |
+| Candidate set is the substring family only | The guide's `full_name % q` (pg_trgm similarity) would admit near-miss typos, but Prisma cannot express it. Recorded divergence: the ladder is unchanged, only the candidate predicate is narrower. |
+| Phone matching is whitespace-stripped, not digit-stripped | Both stored forms (+234… and 0…) share a tail, so "2287" / "441 2287" both hit. The raw-substring candidate gate matches the guide's own `p.phone LIKE '%'||$q`; full national-form queries (`08034412287`) are a recorded miss, same as the guide's SQL. A 4-digit floor keeps 1–3 digit queries from scoring as phone matches. |
+| `age` uses the server clock | Whole completed years from `dateOfBirth`, clamped at 0; `/meta/today` is not wired into this read yet (Appendix C step 4). |
+| Search hits are `phone: string \| null` | Same recorded divergence as `PatientWire` — the column is nullable. |
+| `contains` / `mode: "insensitive"` joined the fake-db | The candidate query is the first real use of Prisma's string operators, so the fake's `where` vocabulary grew `contains` and the sibling `mode` modifier — `mode` is peeled off before the keyset `OR`/operator test so `{ contains: q, mode: "insensitive" }` still lands in the operator branch. |
+
+**Typecheck drift fixed in passing:** `createFakeDb` had never initialised the
+seven state fields added after it (`departments`, `userCategories`, `roles`,
+`permissions`, `rolePermissions`, `userRoles`, `verificationTokens`), and
+`FakeVerificationTokenRow.metadata` was `unknown \| null` (a redundant union).
+Both surfaced in the first `npm run verify` of this slice and were corrected —
+the earlier "gate green" runs at 816 tests had exercised `npm run test` exactly.
 
 **Facility-scoping note for later modules:** the fake does **not** apply the
 Prisma tenant extension (`facilityId` auto-injection), so the patients service

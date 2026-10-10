@@ -60,6 +60,8 @@ model Facility {
   userFacilities UserFacility[]
   sessions       Session[]
   roles          Role[]
+  departments    Department[]
+  userCategories UserCategory[]
   idCounters     IdCounter[]
   auditLogs      AuditLog[]
   outboxEvents   OutboxEvent[]
@@ -175,22 +177,76 @@ model User {
 }
 
 model UserFacility {
-  id          String   @id @db.Uuid
-  userId      String   @db.Uuid
-  facilityId  String   @db.Uuid
+  id           String   @id @db.Uuid
+  userId       String   @db.Uuid
+  facilityId   String   @db.Uuid
   /// Registration number as printed on the staff badge.
-  staffNumber String?
-  isDefault   Boolean  @default(false)
-  active      Boolean  @default(true)
-  createdAt   DateTime @default(now()) @db.Timestamptz(6)
-  updatedAt   DateTime @updatedAt @db.Timestamptz(6)
+  staffNumber  String?
+  /// Admin module: the department this membership belongs to. Nullable at the
+  /// DB level for backward compatibility; the invite flow requires it.
+  departmentId String?  @db.Uuid
+  /// Admin module: the configurable staff category for this membership.
+  categoryId   String?  @db.Uuid
+  isDefault    Boolean  @default(false)
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(6)
 
-  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  facility Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  user       User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  facility   Facility      @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  department Department?   @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  category   UserCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
 
   @@unique([userId, facilityId])
   @@index([facilityId, active])
+  @@index([departmentId])
+  @@index([categoryId])
   @@map("user_facilities")
+}
+
+/// A staffing department inside one facility (e.g. "Emergency", "Pharmacy").
+/// Assigning staff to a department is a first-class admin concern, so it is a
+/// table rather than free text.
+model Department {
+  id          String   @id @db.Uuid
+  facilityId  String   @db.Uuid
+  name        String
+  /// Short code shown in lists, e.g. "EMR".
+  code        String?
+  description String?
+  active      Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(6)
+
+  facility       Facility       @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  userFacilities UserFacility[]
+
+  @@unique([facilityId, name])
+  @@index([facilityId, active, sortOrder])
+  @@map("departments")
+}
+
+/// A configurable staff category per facility (e.g. "Doctor", "Intern",
+/// "Locum"). Deliberately data, not an enum, so a facility can define its own.
+model UserCategory {
+  id          String   @id @db.Uuid
+  facilityId  String   @db.Uuid
+  name        String
+  /// Stable key used in seed data and code, e.g. "doctor".
+  key         String
+  description String?
+  active      Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(6)
+
+  facility       Facility       @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  userFacilities UserFacility[]
+
+  @@unique([facilityId, key])
+  @@index([facilityId, active, sortOrder])
+  @@map("user_categories")
 }
 
 /// Roles are DATA, not code (ADR-005) so a hospital can be granted custom ones.
@@ -498,35 +554,35 @@ model Patient {
   updatedAt          DateTime  @updatedAt @db.Timestamptz(6)
   deletedAt          DateTime? @db.Timestamptz(6)
 
-  facility              Facility                 @relation(fields: [facilityId], references: [id], onDelete: Cascade)
-  allergens             Allergen[]
-  encounters            Encounter[]
-  appointments          Appointment[]
-  admissions            Admission[]
-  labRequests           LabRequest[]
-  imagingRequests       ImagingRequest[]
-  prescriptions         Prescription[]
-  procedures            ProcedureRequest[]
-  clinicalTasks         ClinicalTask[]
-  vitalReadings         VitalReading[]
-  marEntries            MarEntry[]
-  fluidEntries          FluidEntry[]
-  medicalHistory        MedicalHistoryEntry[]
-  specialEvents         SpecialEvent[]
-  documents             Attachment[]
-  claims                Claim[]
-  billLines             BillLine[]
-  consumableRequests    ConsumableRequest[]
-  physiotherapySessions PhysiotherapySession[]
-  antenatal             AntenatalEnrollment?
+  facility               Facility                 @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  allergens              Allergen[]
+  encounters             Encounter[]
+  appointments           Appointment[]
+  admissions             Admission[]
+  labRequests            LabRequest[]
+  imagingRequests        ImagingRequest[]
+  prescriptions          Prescription[]
+  procedures             ProcedureRequest[]
+  clinicalTasks          ClinicalTask[]
+  vitalReadings          VitalReading[]
+  marEntries             MarEntry[]
+  fluidEntries           FluidEntry[]
+  medicalHistory         MedicalHistoryEntry[]
+  specialEvents          SpecialEvent[]
+  documents              Attachment[]
+  claims                 Claim[]
+  billLines              BillLine[]
+  consumableRequests     ConsumableRequest[]
+  physiotherapySessions  PhysiotherapySession[]
+  antenatal              AntenatalEnrollment?
   fetalMonitoringRecords FetalMonitoringRecord[]
-  medicalReports        MedicalReport[]
-  consents              PatientConsent[]
-  insurancePolicies     InsurancePolicy[]
-  externalImports       ExternalReferralImport[]
-  invoices              Invoice[]
-  writeOffs             WriteOff[]
-  referrals             Referral[]
+  medicalReports         MedicalReport[]
+  consents               PatientConsent[]
+  insurancePolicies      InsurancePolicy[]
+  externalImports        ExternalReferralImport[]
+  invoices               Invoice[]
+  writeOffs              WriteOff[]
+  referrals              Referral[]
 
   @@unique([facilityId, emrId])
   @@index([facilityId, lastName, firstName])
@@ -2160,8 +2216,8 @@ model FetalMonitoringRecord {
   createdAt            DateTime  @default(now()) @db.Timestamptz(6)
   updatedAt            DateTime  @updatedAt @db.Timestamptz(6)
 
-  facility      Facility                    @relation(fields: [facilityId], references: [id], onDelete: Cascade)
-  patient       Patient                     @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  facility      Facility                      @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient       Patient                       @relation(fields: [patientId], references: [id], onDelete: Restrict)
   decelerations FetalMonitoringDeceleration[]
 
   @@unique([facilityId, fetalMonitoringId])

@@ -63,6 +63,40 @@ export const patientsListQuerySchema = z
 export type PatientListQuery = z.infer<typeof patientsListQuerySchema>;
 export type PatientParams = z.infer<typeof patientParamsSchema>;
 
+/**
+ * Search query. `q` is required — a search with no term is a 422, not the whole
+ * registry. `.strip()` keeps the wire tolerant of unknown parameters, matching
+ * `patientsListQuerySchema`.
+ */
+export const patientSearchQuerySchema = z
+  .object({
+    q: z.string().trim().min(1).max(80),
+  })
+  .strip();
+
+export type PatientSearchQuery = z.infer<typeof patientSearchQuerySchema>;
+
+/**
+ * Payload for creating a new patient record.
+ */
+export const createPatientSchema = z
+  .object({
+    firstName: z.string().trim().min(1).max(100),
+    lastName: z.string().trim().min(1).max(100),
+    dateOfBirth: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "dateOfBirth must be YYYY-MM-DD"),
+    sex: z.enum(["Male", "Female"]),
+    phone: z.string().trim().optional().nullable(),
+    email: z.string().trim().email().optional().nullable().or(z.literal("")),
+    bloodGroup: z.string().trim().optional().nullable(),
+    billingProfile: z.enum(["Private", "Insurance"]).default("Private"),
+    insurer: z.string().trim().optional().nullable(),
+    policyNumber: z.string().trim().optional().nullable(),
+    creditLimit: z.coerce.number().min(0).default(0),
+  })
+  .strip();
+
+export type CreatePatientInput = z.infer<typeof createPatientSchema>;
+
 /* ------------------------------------------------------------- wire shapes */
 
 export type AllergenCategory = "Drug" | "Food" | "Environmental" | "Other";
@@ -95,4 +129,28 @@ export interface PatientWire {
   registeredAt: string;
   lastVisit?: string;
   allergens: AllergenWire[];
+}
+
+/**
+ * A ranked search hit — the `PatientRef` the shell combobox consumes
+ * (`hms-frontend/components/app-shell/patient-search.tsx`), **not** the full
+ * `PatientWire`. §7.4 ranks these server-side, so the combobox no longer
+ * filters a client array (guide C.2). Shape decisions:
+ *
+ *   - `name` is the denormalised "FirstName LastName" the combobox displays.
+ *   - `age` is whole completed years computed from `dateOfBirth` against the
+ *     server clock (the facility's "today" — `GET /meta/today` — is not wired
+ *     into this module yet). A date of birth in the future clamps to 0.
+ *   - `phone` is `string | null` here, matching `PatientWire` (the database
+ *     column is nullable; the mock contract's non-null string reflects captured
+ *     seed data).
+ */
+export interface PatientSearchHitWire {
+  emrId: string;
+  name: string;
+  sex: "Male" | "Female";
+  age: number;
+  phone: string | null;
+  billingProfile: "Private" | "Insurance";
+  outstandingBalance: number;
 }

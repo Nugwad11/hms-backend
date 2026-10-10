@@ -31,7 +31,7 @@ export interface AppointmentRow {
   referralCompany: { name: string } | null;
 }
 
-const appointmentInclude = {
+export const appointmentInclude = {
   patient: { select: { emrId: true, firstName: true, lastName: true } },
   clinic: { select: { name: true } },
   clinician: { select: { title: true, firstName: true, lastName: true } },

@@ -78,12 +78,44 @@ CREATE TABLE "user_facilities" (
     "userId" UUID NOT NULL,
     "facilityId" UUID NOT NULL,
     "staffNumber" TEXT,
+    "departmentId" UUID,
+    "categoryId" UUID,
     "isDefault" BOOLEAN NOT NULL DEFAULT false,
     "active" BOOLEAN NOT NULL DEFAULT true,
     "createdAt" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMPTZ(6) NOT NULL,
 
     CONSTRAINT "user_facilities_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "departments" (
+    "id" UUID NOT NULL,
+    "facilityId" UUID NOT NULL,
+    "name" TEXT NOT NULL,
+    "code" TEXT,
+    "description" TEXT,
+    "active" BOOLEAN NOT NULL DEFAULT true,
+    "sortOrder" INTEGER NOT NULL DEFAULT 0,
+    "createdAt" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "departments_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "user_categories" (
+    "id" UUID NOT NULL,
+    "facilityId" UUID NOT NULL,
+    "name" TEXT NOT NULL,
+    "key" TEXT NOT NULL,
+    "description" TEXT,
+    "active" BOOLEAN NOT NULL DEFAULT true,
+    "sortOrder" INTEGER NOT NULL DEFAULT 0,
+    "createdAt" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "user_categories_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -1526,7 +1558,25 @@ CREATE UNIQUE INDEX "users_email_key" ON "users"("email");
 CREATE INDEX "user_facilities_facilityId_active_idx" ON "user_facilities"("facilityId", "active");
 
 -- CreateIndex
+CREATE INDEX "user_facilities_departmentId_idx" ON "user_facilities"("departmentId");
+
+-- CreateIndex
+CREATE INDEX "user_facilities_categoryId_idx" ON "user_facilities"("categoryId");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "user_facilities_userId_facilityId_key" ON "user_facilities"("userId", "facilityId");
+
+-- CreateIndex
+CREATE INDEX "departments_facilityId_active_sortOrder_idx" ON "departments"("facilityId", "active", "sortOrder");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "departments_facilityId_name_key" ON "departments"("facilityId", "name");
+
+-- CreateIndex
+CREATE INDEX "user_categories_facilityId_active_sortOrder_idx" ON "user_categories"("facilityId", "active", "sortOrder");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "user_categories_facilityId_key_key" ON "user_categories"("facilityId", "key");
 
 -- CreateIndex
 CREATE INDEX "roles_facilityId_idx" ON "roles"("facilityId");
@@ -2058,6 +2108,18 @@ ALTER TABLE "user_facilities" ADD CONSTRAINT "user_facilities_userId_fkey" FOREI
 
 -- AddForeignKey
 ALTER TABLE "user_facilities" ADD CONSTRAINT "user_facilities_facilityId_fkey" FOREIGN KEY ("facilityId") REFERENCES "facilities"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "user_facilities" ADD CONSTRAINT "user_facilities_departmentId_fkey" FOREIGN KEY ("departmentId") REFERENCES "departments"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "user_facilities" ADD CONSTRAINT "user_facilities_categoryId_fkey" FOREIGN KEY ("categoryId") REFERENCES "user_categories"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "departments" ADD CONSTRAINT "departments_facilityId_fkey" FOREIGN KEY ("facilityId") REFERENCES "facilities"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "user_categories" ADD CONSTRAINT "user_categories_facilityId_fkey" FOREIGN KEY ("facilityId") REFERENCES "facilities"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "roles" ADD CONSTRAINT "roles_facilityId_fkey" FOREIGN KEY ("facilityId") REFERENCES "facilities"("id") ON DELETE CASCADE ON UPDATE CASCADE;

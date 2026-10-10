@@ -105,3 +105,84 @@ export function findPage(
     ...allergensInclude(now),
   });
 }
+
+/**
+ * A `patients` row read for search. The hits never need the allergens include
+ * (a search result shows demographics, not history), so it is deliberately
+ * omitted here.
+ */
+export type PatientSearchRow = Omit<PatientRow, "allergens">;
+
+/**
+ * Candidate rows for search — the substring family the ranking ladder can
+ * score (§7.4). Everything a score above zero needs *is* a field containing
+ * `q`: the highest tier (100/80) keys on `emrId`, the phone tier (70) on
+ * `phone`, and the name tiers (60/50/40) all imply `firstName`/`lastName`
+ * containment (a token that starts with `q` contains `q`, so the 40 tier can
+ * never outrun the body of candidates). Postgres's pg_trgm similarity
+ * (`full_name % q`) would additionally admit near-miss typos, but Prisma cannot
+ * express that operator — the divergence is recorded in `BUILD_STATUS.md`.
+ */
+import { newId } from "../../shared/ids.js";
+
+export function createPatientRow(
+  tx: Tx,
+  data: {
+    facilityId: string;
+    emrId: string;
+    firstName: string;
+    lastName: string;
+    dateOfBirth: Date;
+    sex: string;
+    phone?: string | null;
+    email?: string | null;
+    bloodGroup?: string | null;
+    billingProfile: string;
+    insurerName?: string | null;
+    policyNumber?: string | null;
+    creditLimit?: number;
+  },
+  now: Date,
+): Promise<PatientRow> {
+  const id = newId();
+  return tx.patient.create({
+    data: {
+      id,
+      facilityId: data.facilityId,
+      emrId: data.emrId,
+      firstName: data.firstName,
+      lastName: data.lastName,
+      dateOfBirth: data.dateOfBirth,
+      sex: data.sex,
+      phone: data.phone || null,
+      email: data.email || null,
+      bloodGroup: data.bloodGroup || null,
+      billingProfile: data.billingProfile,
+      insurerName: data.insurerName || null,
+      policyNumber: data.policyNumber || null,
+      creditLimit: data.creditLimit ?? 0,
+      outstandingBalance: 0,
+      registeredAt: now,
+    },
+    ...allergensInclude(now),
+  });
+}
+
+export function searchCandidates(
+  tx: Tx,
+  facilityId: string,
+  q: string,
+): Promise<PatientSearchRow[]> {
+  return tx.patient.findMany({
+    where: {
+      facilityId,
+      deletedAt: null,
+      OR: [
+        { emrId: { contains: q, mode: "insensitive" } },
+        { phone: { contains: q } },
+        { firstName: { contains: q, mode: "insensitive" } },
+        { lastName: { contains: q, mode: "insensitive" } },
+      ],
+    },
+  });
+}

@@ -15,7 +15,8 @@
  * Two rules keep the fake honest:
  *
  *   1. `where` matching implements Prisma's operator vocabulary (`gt`/`lt`/`not`,
- *      `AND`/`OR`) because `keysetWhere` builds real `OR` chains for cursors.
+ *      `in`, `contains` + `mode`, `AND`/`OR`) because `keysetWhere` builds real
+ *      `OR` chains for cursors and patient search builds `contains` predicates.
  *   2. State is mutated by the same verbs as the real client — `create`, `update`,
  *      `updateMany` — and inspected directly via `db.state`, never via a second
  *      query API that the real client does not have.
@@ -1115,6 +1116,97 @@ export type FakeReferralRow = {
 /** A referral row after the include resolves its `company`. */
 export type FakeReferralRowWithCompany = FakeReferralRow & { company: FakeReferralCompanyRow };
 
+/** A `Department` row (tenant-scoped). */
+export type FakeDepartmentRow = {
+  id: string;
+  facilityId: string;
+  name: string;
+  code: string | null;
+  description: string | null;
+  active: boolean;
+  sortOrder: number;
+  createdAt: Date;
+  updatedAt: Date;
+  deletedAt: Date | null;
+};
+
+/** A `UserCategory` row (tenant-scoped). */
+export type FakeUserCategoryRow = {
+  id: string;
+  facilityId: string;
+  name: string;
+  key: string;
+  description: string | null;
+  active: boolean;
+  sortOrder: number;
+  createdAt: Date;
+  updatedAt: Date;
+  deletedAt: Date | null;
+};
+
+/** A `Role` row (system or facility). */
+export type FakeRoleRow = {
+  id: string;
+  facilityId: string | null;
+  key: string;
+  name: string;
+  description: string | null;
+  isSystem: boolean;
+  active: boolean;
+  sortOrder: number;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+/** A `Permission` row (global catalogue). */
+export type FakePermissionRow = {
+  id: string;
+  key: string;
+  name: string;
+  description: string | null;
+  category: string;
+  sortOrder: number;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+/** A `RolePermission` mapping row. */
+export type FakeRolePermissionRow = {
+  id: string;
+  roleId: string;
+  permissionId: string;
+  permissionKey: string;
+  createdAt: Date;
+};
+
+/** A `UserRole` mapping row. */
+export type FakeUserRoleRow = {
+  id: string;
+  userId: string;
+  facilityId: string;
+  roleId: string;
+  roleKey: string;
+  assignedById: string | null;
+  assignedAt: Date;
+};
+
+/** A `VerificationToken` row. */
+export type FakeVerificationTokenRow = {
+  id: string;
+  facilityId: string | null;
+  userId: string | null;
+  targetEmail: string | null;
+  tokenDigest: string;
+  purpose: string;
+  expiresAt: Date;
+  consumedAt: Date | null;
+  metadata: unknown;
+  createdAt: Date;
+  createdById: string | null;
+  ipAddress: string | null;
+  userAgent: string | null;
+};
+
 export interface FakeState {
   users: FakeUser[];
   sessions: FakeSession[];
@@ -1158,6 +1250,13 @@ export interface FakeState {
   medicalReports: FakeMedicalReportRow[];
   medicalReportNotes: FakeMedicalReportNoteRow[];
   referrals: FakeReferralRow[];
+  departments: FakeDepartmentRow[];
+  userCategories: FakeUserCategoryRow[];
+  roles: FakeRoleRow[];
+  permissions: FakePermissionRow[];
+  rolePermissions: FakeRolePermissionRow[];
+  userRoles: FakeUserRoleRow[];
+  verificationTokens: FakeVerificationTokenRow[];
 }
 
 export interface FakeSeed {
@@ -2347,7 +2446,15 @@ function compareOrdered(a: unknown, b: unknown): number | null {
   return null;
 }
 
-function matchesOperator(actual: unknown, operator: string, operand: unknown): boolean {
+/** Prisma's substring test, honouring the sibling `mode: "insensitive"`. */
+function stringContains(actual: unknown, operand: unknown, mode?: unknown): boolean {
+  if (typeof actual !== "string" || typeof operand !== "string") return false;
+  const subject = mode === "insensitive" ? actual.toLowerCase() : actual;
+  const needle = mode === "insensitive" ? operand.toLowerCase() : operand;
+  return subject.includes(needle);
+}
+
+function matchesOperator(actual: unknown, operator: string, operand: unknown, mode?: unknown): boolean {
   switch (operator) {
     case "gt":
     case "gte":
@@ -2366,13 +2473,17 @@ function matchesOperator(actual: unknown, operator: string, operand: unknown): b
       return !equalValues(actual, operand);
     case "in":
       return Array.isArray(operand) && operand.some((candidate) => equalValues(actual, candidate));
+    case "contains":
+      // The patient-search candidate query (`{ emrId: { contains: q, mode: "insensitive" } }`).
+      return stringContains(actual, operand, mode);
     default:
       throw new Error(`fake-db: unsupported where operator "${operator}"`);
   }
 }
 
-/** Prisma's `where` grammar, including the `AND`/`OR` a keyset cursor builds. */
-const OPERATOR_KEYS = new Set(["gt", "gte", "lt", "lte", "not", "in"]);
+/** Prisma's `where` grammar, including the `AND`/`OR` a keyset cursor builds and
+ * the `contains` / `mode` pair the patient-search candidate query uses. */
+const OPERATOR_KEYS = new Set(["gt", "gte", "lt", "lte", "not", "in", "contains"]);
 
 function matchesWhere(row: Row, where: Row): boolean {
   for (const [key, value] of Object.entries(where)) {
@@ -2388,10 +2499,15 @@ function matchesWhere(row: Row, where: Row): boolean {
     const actual = row[key];
     if (value !== null && typeof value === "object" && !(value instanceof Date)) {
       const inner = value as Row;
-      const keys = Object.keys(inner);
+      // `mode` ("insensitive") is a sibling modifier, not an operator — peel it
+      // off before the operator test so `{ contains: q, mode: "insensitive" }`
+      // still lands in the operator branch.
+      const mode = inner.mode;
+      const keys = Object.keys(inner).filter((k) => k !== "mode");
       if (keys.length > 0 && keys.every((k) => OPERATOR_KEYS.has(k))) {
         for (const [op, operand] of Object.entries(inner)) {
-          if (!matchesOperator(actual, op, operand)) return false;
+          if (op === "mode") continue;
+          if (!matchesOperator(actual, op, operand, mode)) return false;
         }
       } else {
         // A nested relation condition (`{ patient: { emrId } }`): the row's
@@ -2698,6 +2814,13 @@ export function createFakeDb(): FakeDb {
     medicalReports: [],
     medicalReportNotes: [],
     referrals: [],
+    departments: [],
+    userCategories: [],
+    roles: [],
+    permissions: [],
+    rolePermissions: [],
+    userRoles: [],
+    verificationTokens: [],
   };
 
   /** Attaches the `include.allergens` sub-query result to one patient row. */
@@ -3235,6 +3358,36 @@ export function createFakeDb(): FakeDb {
         const filtered = withRelations.filter((a) => matchesWhere(a, where));
         const ordered = sortRows(filtered, orderBy) as FakeAppointmentRowWithRelations[];
         return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+      create: ({ data }) => {
+        const row = {
+          id: typeof data["id"] === "string" ? data["id"] : randomUUID(),
+          facilityId: typeof data["facilityId"] === "string" ? data["facilityId"] : "fac-1",
+          appointmentId: String(data["appointmentId"]),
+          patientId: String(data["patientId"]),
+          clinicId: data["clinicId"] === undefined ? null : (data["clinicId"] as string | null),
+          clinicianId: data["clinicianId"] === undefined ? null : (data["clinicianId"] as string | null),
+          roomResourceId: data["roomResourceId"] === undefined ? null : (data["roomResourceId"] as string | null),
+          department: data["department"] === undefined ? null : (data["department"] as string | null),
+          appointmentType: String(data["appointmentType"]),
+          state: String(data["state"]),
+          startsAt: new Date(data["startsAt"] as Date | string),
+          endsAt: new Date(data["endsAt"] as Date | string),
+          durationMinutes: Number(data["durationMinutes"]),
+          walkIn: Boolean(data["walkIn"]),
+          referredBy: data["referredBy"] === undefined ? null : (data["referredBy"] as string | null),
+          referralCompanyId:
+            data["referralCompanyId"] === undefined ? null : (data["referralCompanyId"] as string | null),
+          checkedIn: Boolean(data["checkedIn"]),
+          checkedInAt: data["checkedInAt"] === undefined ? null : (data["checkedInAt"] as Date | null),
+          cancelledAt: data["cancelledAt"] === undefined ? null : (data["cancelledAt"] as Date | null),
+          cancelReason: data["cancelReason"] === undefined ? null : (data["cancelReason"] as string | null),
+          notes: data["notes"] === undefined ? null : (data["notes"] as string | null),
+          createdAt: new Date(data["createdAt"] as Date | string),
+          updatedAt: new Date(data["updatedAt"] as Date | string),
+        } as FakeAppointmentRow;
+        state.appointments.push(row);
+        return Promise.resolve(row);
       },
     },
     encounter: {

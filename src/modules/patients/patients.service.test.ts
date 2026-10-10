@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as PrismaModule from "../../platform/db/prisma.js";
 import { runWithContext } from "../../platform/db/request-context.js";
-import { getPatient, listPatients } from "./service.js";
+import { getPatient, listPatients, searchPatients } from "./service.js";
 import { db, fakeAllergen, fakePatient } from "../../test-support/fake-db.js";
 
 vi.mock("../../platform/db/prisma.js", async (importOriginal) => {
@@ -160,5 +160,120 @@ describe("listPatients", () => {
     expect(second.data.map((p) => p.emrId)).toEqual(["EMR/16/05/0001"]);
     expect(second.meta.hasMore).toBe(false);
     expect(second.meta.nextCursor).toBeNull();
+  });
+});
+
+/* -------------------------------------------------------------- searchPatients */
+
+/** Whole completed years — mirrors the service's documented age formula. */
+function expectedAge(dob: Date, on: Date): number {
+  let years = on.getUTCFullYear() - dob.getUTCFullYear();
+  const beforeBirthday =
+    on.getUTCMonth() < dob.getUTCMonth() ||
+    (on.getUTCMonth() === dob.getUTCMonth() && on.getUTCDate() < dob.getUTCDate());
+  if (beforeBirthday) years -= 1;
+  return Math.max(0, years);
+}
+
+describe("searchPatients", () => {
+  it("scores an exact EMR id hit (100) and maps the combobox wire", async () => {
+    db.reset({
+      patients: [
+        fakePatient(),
+        fakePatient({ id: "p-2", emrId: "EMR/16/05/0002" }),
+      ],
+    });
+
+    const hits = await inFacility(() => searchPatients({ q: "EMR/16/05/0001" }));
+
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toEqual({
+      emrId: "EMR/16/05/0001",
+      name: "Amara Okonkwo",
+      sex: "Female",
+      age: expectedAge(new Date("1984-03-12T00:00:00Z"), new Date()),
+      phone: "+234 803 441 2287",
+      billingProfile: "Insurance",
+      outstandingBalance: 148250,
+    });
+  });
+
+  it("ranks tier 60 (name starts) above tier 50 (name contains) for one query", async () => {
+    db.reset({
+      patients: [
+        // "mara brandon" — starts with the query → 60.
+        fakePatient({ id: "p-2", firstName: "Mara", lastName: "Brandon", emrId: "EMR/16/05/0002" }),
+        // "amara okonkwo" — contains the query → 50.
+        fakePatient(),
+      ],
+    });
+
+    const hits = await inFacility(() => searchPatients({ q: "mara" }));
+
+    expect(hits.map((h) => h.emrId)).toEqual(["EMR/16/05/0002", "EMR/16/05/0001"]);
+  });
+
+  it("matches a phone tail (70) whatever the stored formatting, with a 4-digit floor", async () => {
+    db.reset({ patients: [fakePatient()] });
+
+    const bySuffix = await inFacility(() => searchPatients({ q: "2287" }));
+    expect(bySuffix.map((h) => h.emrId)).toEqual(["EMR/16/05/0001"]);
+
+    const withSpaces = await inFacility(() => searchPatients({ q: "441 2287" }));
+    expect(withSpaces.map((h) => h.emrId)).toEqual(["EMR/16/05/0001"]);
+
+    // Two digits are too noisy to be a phone query — and nothing else matches.
+    const tooShort = await inFacility(() => searchPatients({ q: "87" }));
+    expect(tooShort).toEqual([]);
+  });
+
+  it("caps at eight results, ties broken by name then EMR id", async () => {
+    db.reset({
+      patients: Array.from({ length: 10 }, (_, i) =>
+        fakePatient({
+          id: `p-${i}`,
+          firstName: "Match",
+          lastName: String(i + 1).padStart(2, "0"),
+          emrId: `EMR/16/05/${String(i + 1).padStart(4, "0")}`,
+        }),
+      ),
+    });
+
+    const hits = await inFacility(() => searchPatients({ q: "match" }));
+
+    expect(hits).toHaveLength(8);
+    expect(hits[0]?.name).toBe("Match 01");
+    expect(hits[7]?.name).toBe("Match 08");
+  });
+
+  it("is scoped to the ambient facility and never returns deleted patients", async () => {
+    db.reset({
+      patients: [
+        fakePatient({ facilityId: "fac-2" }),
+        fakePatient({ id: "p-2", emrId: "EMR/16/05/0002", deletedAt: new Date("2026-01-01T00:00:00Z") }),
+      ],
+    });
+
+    const hits = await inFacility(() => searchPatients({ q: "0001" }));
+
+    expect(hits).toEqual([]);
+  });
+
+  it("answers an empty list for a query that matches nothing", async () => {
+    db.reset({ patients: [fakePatient()] });
+
+    const hits = await inFacility(() => searchPatients({ q: "ZQXR-000-zzz" }));
+
+    expect(hits).toEqual([]);
+  });
+
+  it("computes whole completed years from dateOfBirth, clamped at 0", async () => {
+    // Born "now": age is 0 now, and even a clock running over midnight cannot
+    // push the wire age below 0.
+    db.reset({ patients: [fakePatient({ dateOfBirth: new Date() })] });
+
+    const hits = await inFacility(() => searchPatients({ q: "EMR/16/05/0001" }));
+
+    expect(hits[0]?.age).toBe(0);
   });
 });
