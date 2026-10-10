@@ -2631,6 +2631,7 @@ export interface FakeDb {
       findMany(
         input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
       ): Promise<FakeAppointmentRowWithRelations[]>;
+      create(input: { data: Row }): Promise<FakeAppointmentRow>;
     };
     encounter: {
       findMany(

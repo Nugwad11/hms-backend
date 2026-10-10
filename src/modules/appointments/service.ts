@@ -12,6 +12,7 @@
  * a per-patient request keeps the same ordering rather than branching the API
  * on an audience.
  */
+import { randomUUID } from "node:crypto";
 import { keysetWhere, toEnvelope, type Paginated, type SortField } from "../../shared/pagination.js";
 import { requireFacilityId } from "../../platform/db/request-context.js";
 import { runInTransaction, withReadTransaction } from "../../platform/db/transaction.js";
@@ -153,6 +154,7 @@ export async function createAppointment(input: AppointmentCreateInput): Promise<
 
     const created = await tx.appointment.create({
       data: {
+        id: randomUUID(),
         facilityId,
         appointmentId,
         patientId: patient.id,

@@ -225,6 +225,11 @@ export function createPatient(input: CreatePatientInput): Promise<PatientWire> {
       const seq = await nextBusinessId(tx, ID_SERIES.PATIENT.key, ID_SERIES.PATIENT.period, now);
       const emrId = formatBusinessId(ID_SERIES.PATIENT, now, seq);
       const dob = new Date(`${input.dateOfBirth}T00:00:00.000Z`);
+      const phone = input.phone ?? null;
+      const email = input.email === "" ? null : input.email ?? null;
+      const bloodGroup = input.bloodGroup ?? null;
+      const insurerName = input.insurer ?? null;
+      const policyNumber = input.policyNumber ?? null;
 
       const row = await createPatientRow(
         tx,
@@ -235,12 +240,12 @@ export function createPatient(input: CreatePatientInput): Promise<PatientWire> {
           lastName: input.lastName,
           dateOfBirth: dob,
           sex: input.sex,
-          phone: input.phone,
-          email: input.email,
-          bloodGroup: input.bloodGroup,
+          phone,
+          email,
+          bloodGroup,
           billingProfile: input.billingProfile,
-          insurerName: input.insurer,
-          policyNumber: input.policyNumber,
+          insurerName,
+          policyNumber,
           creditLimit: input.creditLimit,
         },
         now,
