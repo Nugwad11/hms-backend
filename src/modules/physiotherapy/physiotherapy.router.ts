@@ -1,0 +1,40 @@
+/**
+ * Physiotherapy router — one path, one permission.
+ *
+ * §1.2's physiotherapy read surface ships as a single per-path router factory
+ * so `router.ts` mounts it explicitly:
+ *
+ *   GET /api/v1/physiotherapy — the registration list, `?patient=`
+ *
+ * The group mount applies `authenticate` + `requireTenant`; the route then
+ * demands `physiotherapy:read`.
+ *
+ * **Deliberately not here:** every write verb. `physiotherapy:write` exists in
+ * `constants.ts`, but registering a patient, recording a session and
+ * decrementing `sessionsAvailable` write the session row **and** its JSONB
+ * `sessionNotes` **and** the discharge stamp together — and a half-wired verb
+ * is worse than an absent one. The page partitions upcoming/past client-side,
+ * so there is no `?state=` pill to serve.
+ */
+import { Router } from "express";
+
+import { PERMISSIONS } from "../../config/constants.js";
+import { requirePermission } from "../../http/middleware/require-permission.js";
+import { validate } from "../../http/middleware/validate.js";
+import { ok } from "../../http/response.js";
+import { listPhysiotherapySessions } from "./service.js";
+import { physiotherapyQuerySchema } from "./schemas.js";
+
+/** `GET /api/v1/physiotherapy` — optional `?patient=` (EMR id or patient UUID). */
+export function physiotherapyRouter(): Router {
+  const router = Router();
+  router.get(
+    "/",
+    requirePermission(PERMISSIONS.PHYSIOTHERAPY_READ),
+    validate({ query: physiotherapyQuerySchema }),
+    async (req, res) => {
+      ok(res, await listPhysiotherapySessions(physiotherapyQuerySchema.parse(req.query)));
+    },
+  );
+  return router;
+}

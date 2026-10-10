@@ -1,0 +1,3595 @@
+/**
+ * An in-memory stand-in for the Prisma client, shared by every module test.
+ *
+ * It covers the models the *platform* and the modules built so far touch:
+ * `user`, `session`, `userFacility`, `auditLog` (auth + the `authenticate`
+ * middleware) and `patient` + `allergen` (the patients module). A delegate is
+ * only added when a module actually queries the model — a test that passes only
+ * because the fake "works" for a query shape no real data would produce is a
+ * test that teaches nothing.
+ *
+ * The tenant extension, the RLS `SET LOCAL`, and the per-request ALS are *not*
+ * faked here. They are platform behaviour the service tests exercise for real by
+ * running inside `runWithContext` (see `withReadTransaction`).
+ *
+ * Two rules keep the fake honest:
+ *
+ *   1. `where` matching implements Prisma's operator vocabulary (`gt`/`lt`/`not`,
+ *      `AND`/`OR`) because `keysetWhere` builds real `OR` chains for cursors.
+ *   2. State is mutated by the same verbs as the real client — `create`, `update`,
+ *      `updateMany` — and inspected directly via `db.state`, never via a second
+ *      query API that the real client does not have.
+ *
+ * ## Why it is not `async`
+ *
+ * The delegates are plain functions returning `Promise.resolve(...)`, not
+ * `async` functions. The repo's `@typescript-eslint/require-await` rejects the
+ * synchronous ones, and `app.test.ts` established the pattern. An `async`
+ * method with no `await` is both a lint error and a lie about what it does.
+ *
+ * ## Why the `vi.mock` factory must not name it
+ *
+ * A test file's `vi.mock("…/prisma.js")` factory resolves this singleton with
+ * `await import("./test-support/fake-db.js")` *inside* the factory. Referencing
+ * the top-level `db` import directly triggers vitest's TDZ error — `createApp`
+ * pulls the mocked module graph in before the import statement has run.
+ */
+
+import { randomUUID } from "node:crypto";
+
+/* ------------------------------------------------------------------ shapes */
+
+/** `UserForSession`, plus nothing — the auth service's view of a user. */
+export type FakeUser = {
+  id: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  title: string | null;
+  speciality: string | null;
+  status: string;
+  passwordHash: string;
+  passwordHistory: string[];
+  mfaEnabled: boolean;
+  mustChangePassword: boolean;
+  passwordChangedAt: Date | null;
+  passwordExpiresAt: Date | null;
+  failedLoginCount: number;
+  lockedUntil: Date | null;
+  deletedAt: Date | null;
+  roleBindings: Array<{
+    role: {
+      id: string;
+      key: string;
+      rolePermissions: Array<{ permission: { key: string } }>;
+    } | null;
+  }>;
+};
+
+/** `SessionRow` — the session as a profile endpoint or rotation reads it. */
+export type FakeSession = {
+  id: string;
+  userId: string;
+  facilityId: string;
+  refreshTokenHash: string;
+  rotatedFromId: string | null;
+  ipAddress: string | null;
+  userAgent: string | null;
+  lastUsedAt: Date;
+  createdAt: Date;
+  expiresAt: Date;
+  absoluteExpiresAt: Date;
+  revokedAt: Date | null;
+  revokedReason: string | null;
+  facility: {
+    id: string;
+    name: string;
+    slug: string;
+    timezone: string;
+    currency: string;
+  };
+};
+
+/** The nested `user` `authenticate` reads off the session row it selects. */
+export type FakeSessionUser = {
+  id: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  status: string;
+  passwordChangedAt: Date | null;
+  deletedAt: Date | null;
+  roleBindings: FakeUser["roleBindings"];
+};
+
+/** `MembershipRow` plus the `userId` the repository filters on. */
+export type FakeMembership = {
+  userId: string;
+  facilityId: string;
+  isDefault: boolean;
+  active: boolean;
+  facility: {
+    id: string;
+    name: string;
+    slug: string;
+    timezone: string;
+    currency: string;
+    active: boolean;
+  };
+};
+
+/** Whatever `writeAudit` stored. Tests assert on the known fields. */
+export type FakeAuditRow = {
+  id: string;
+  facilityId: string;
+  action: string;
+  actorId: string | null;
+  actorEmail: string | null;
+  businessId: string | null;
+  entityType: string;
+  entityId: string | null;
+  sequence: bigint;
+  hash: string | null;
+  before: unknown;
+  after: unknown;
+} & Record<string, unknown>;
+
+/** A `patients` row as the repository selects it (`findFirst` reads these). */
+export type FakePatientRow = {
+  id: string;
+  facilityId: string;
+  emrId: string;
+  firstName: string;
+  lastName: string;
+  middleName: string | null;
+  dateOfBirth: Date;
+  sex: string;
+  phone: string | null;
+  email: string | null;
+  bloodGroup: string | null;
+  billingProfile: string;
+  insurerName: string | null;
+  policyNumber: string | null;
+  /** The fake stores plain numbers; the real column is `Decimal(18,2)`. */
+  outstandingBalance: number;
+  creditLimit: number;
+  registeredAt: Date;
+  lastVisitAt: Date | null;
+  deletedAt: Date | null;
+  createdAt: Date;
+} & Record<string, unknown>;
+
+/** An `allergens` row as `include: { allergens: { where, orderBy } }` returns it. */
+export type FakeAllergenRow = {
+  id: string;
+  facilityId: string;
+  patientId: string;
+  category: string;
+  allergen: string;
+  reaction: string | null;
+  severity: string;
+  effectiveFrom: Date;
+  effectiveTo: Date | null;
+  enteredAt: Date;
+  retiredAt: Date | null;
+} & Record<string, unknown>;
+
+/** A `clinics` row; the appointments list resolves `Clinic.name` for the wire. */
+export type FakeClinicRow = {
+  id: string;
+  facilityId: string;
+  name: string;
+  defaultDurationMinutes: number;
+  active: boolean;
+  sortOrder: number;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** A `resources` row (locations/devices); a booking's room resolves through it. */
+export type FakeResourceRow = {
+  id: string;
+  facilityId: string;
+  name: string;
+  kind: string;
+  available: boolean;
+  sortOrder: number;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** A `referral_companies` row — supplies `referralCompany` on the wire. */
+export type FakeReferralCompanyRow = {
+  id: string;
+  facilityId: string;
+  name: string;
+  contactPerson: string;
+  phone: string;
+  email: string;
+  address: string | null;
+  insurerCode: string | null;
+  active: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** A `drugs` row; a batch list attaches it for `brand` and `unit`. */
+export type FakeDrugRow = {
+  id: string;
+  facilityId: string;
+  generic: string;
+  brand: string;
+  strength: string;
+  form: string | null;
+  formulary: string | null;
+  unit: string;
+  packSize: number;
+  unitPrice: number;
+  requiresColdChain: boolean;
+  controlled: boolean;
+  active: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** A `drug_batches` row; the wire needs the related `drug`. */
+export type FakeDrugBatchRow = {
+  id: string;
+  facilityId: string;
+  drugId: string;
+  batchNo: string;
+  expiryDate: Date;
+  stock: number;
+  reserved: number;
+  unitPrice: number;
+  supplier: string | null;
+  receivedAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** A `medical_history_entries` row (the current version, `effectiveTo` null). */
+export type FakeMedicalHistoryRow = {
+  id: string;
+  facilityId: string;
+  patientId: string;
+  condition: string;
+  since: string;
+  status: string;
+  notes: string | null;
+  effectiveFrom: Date;
+  effectiveTo: Date | null;
+  recordedAt: Date;
+  enteredById: string | null;
+  retiredAt: Date | null;
+  retireReason: string | null;
+} & Record<string, unknown>;
+
+/** A `wards` row; a ward's beds resolve through the include. */
+export type FakeWardRow = {
+  id: string;
+  facilityId: string;
+  name: string;
+  /** `MW`, `SW`, `MWT`, `HDU` — the prefix inside each bed label. */
+  code: string;
+  clinicId: string | null;
+  consultantId: string | null;
+  dailyCharge: number;
+  active: boolean;
+  sortOrder: number;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** A ward row after the include resolves its `beds` (ordered, active-only). */
+export type FakeWardRowWithBeds = FakeWardRow & { beds: FakeBedRow[] };
+
+/**
+ * A `beds` row. The occupancy query reads `status`; the inpatient lists read
+ * `id` / `label` too — the ward and the occupant arrive through separate reads.
+ */
+export type FakeBedRow = {
+  id: string;
+  facilityId: string;
+  wardId: string;
+  label: string;
+  status: string;
+  reservedForPatientId: string | null;
+  reservedUntil: Date | null;
+  dailyCharge: number;
+  active: boolean;
+  sortOrder: number;
+  notes: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** An `admissions` row as the repository reads it (scalars only). */
+export type FakeAdmissionRow = {
+  id: string;
+  facilityId: string;
+  /** `ADM/16/05/0201` — the business id that appears on the wire as `id`. */
+  admissionId: string;
+  patientId: string;
+  wardId: string | null;
+  bedId: string | null;
+  consultantId: string | null;
+  referringDoctorName: string | null;
+  admittingDoctorId: string | null;
+  diagnosis: string | null;
+  requestedAt: Date;
+  /**
+   * No `state` column: `admitted` is this column set, `inbound` adds `bedId`
+   * null — both derived on the wire, never stored.
+   */
+  admittedAt: Date | null;
+  bedChargeStartsAt: Date | null;
+  expectedDischargeAt: Date | null;
+  dischargeType: string | null;
+  dischargedAt: Date | null;
+  dischargeFormCompletedAt: Date | null;
+  dischargeSummary: string | null;
+  dischargedToFacilityName: string | null;
+  accruedBedCharges: number;
+  lastBedChargeAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** An admission row after the include resolves its `patient`. */
+export type FakeAdmissionRowWithRelations = FakeAdmissionRow & { patient: FakePatientRow };
+
+/** An `appointments` row as the repository reads it (scalars only). */
+export type FakeAppointmentRow = {
+  id: string;
+  facilityId: string;
+  /** `APT/16/05/0101` — the business id that appears on the wire as `id`. */
+  appointmentId: string;
+  patientId: string;
+  clinicId: string | null;
+  clinicianId: string | null;
+  roomResourceId: string | null;
+  department: string | null;
+  appointmentType: string;
+  state: string;
+  startsAt: Date;
+  endsAt: Date;
+  durationMinutes: number;
+  walkIn: boolean;
+  referredBy: string | null;
+  referralCompanyId: string | null;
+  checkedIn: boolean;
+  checkedInAt: Date | null;
+  cancelledAt: Date | null;
+  cancelReason: string | null;
+  notes: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** An appointment row after the include resolves its five relations. */
+export type FakeAppointmentRowWithRelations = FakeAppointmentRow & {
+  patient: FakePatientRow;
+  clinic: FakeClinicRow | null;
+  clinician: FakeUser | null;
+  room: FakeResourceRow | null;
+  referralCompany: FakeReferralCompanyRow | null;
+};
+
+/** A drug batch row after the include resolves its `drug`. */
+export type FakeDrugBatchRowWithDrug = FakeDrugBatchRow & { drug: FakeDrugRow };
+
+/** A medical-history row after the include resolves its `patient` (EMR id only). */
+export type FakeMedicalHistoryRowWithPatient = FakeMedicalHistoryRow & {
+  patient: { emrId: string; deletedAt: Date | null };
+};
+
+/** An `encounters` row as the repository reads it (scalars only). */
+export type FakeEncounterRow = {
+  id: string;
+  facilityId: string;
+  /** `ENC/16/05/0041` — the business id that appears on the wire as `id`. */
+  encounterId: string;
+  patientId: string;
+  clinicId: string | null;
+  clinicianId: string | null;
+  appointmentId: string | null;
+  encounterType: string;
+  state: string;
+  scheduledAt: Date;
+  startedAt: Date | null;
+  concludedAt: Date | null;
+  currentStep: number;
+  signedOff: boolean;
+  signedOffAt: Date | null;
+  signedOffById: string | null;
+  primaryDiagnosis: string | null;
+  diagnosisCodes: string[];
+  referredTo: string | null;
+  referredSpecialisation: string | null;
+  referringFacilityName: string | null;
+  disposition: string | null;
+  summary: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** An encounter row after the include resolves its three relations. */
+export type FakeEncounterRowWithRelations = FakeEncounterRow & {
+  patient: FakePatientRow;
+  clinic: FakeClinicRow | null;
+  clinician: FakeUser | null;
+};
+
+/** A `vital_readings` row as the repository reads it (scalars only). */
+export type FakeVitalReadingRow = {
+  id: string;
+  facilityId: string;
+  patientId: string;
+  admissionId: string | null;
+  recordedAt: Date;
+  recordedById: string | null;
+  recordedByName: string | null;
+  respiratoryRate: number;
+  oxygenSaturation: number;
+  temperature: number;
+  systolic: number;
+  diastolic: number;
+  pulse: number;
+  /** `"A" | "V" | "P" | "U"` — a CHECK-constrained string column. */
+  avpu: string;
+  painScore: number | null;
+  bloodGlucose: number | null;
+  criticalFlag: boolean;
+  notes: string | null;
+  amendedFromId: string | null;
+  /** Set = the reading was withdrawn; the list reads exclude these. */
+  voidedAt: Date | null;
+  voidReason: string | null;
+  createdAt: Date;
+} & Record<string, unknown>;
+
+/** A `clinical_tasks` row as the repository reads it (scalars only). */
+export type FakeClinicalTaskRow = {
+  id: string;
+  facilityId: string;
+  patientId: string;
+  admissionId: string | null;
+  category: string;
+  taskCount: number;
+  interval: string;
+  intervalMinutes: number;
+  startsAt: Date;
+  completedCount: number;
+  lastReading: string | null;
+  lastCompletedAt: Date | null;
+  status: string;
+  dueTimes: Date[];
+  assignedToId: string | null;
+  completedById: string | null;
+  completedAt: Date | null;
+  notes: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** A `mar_entries` row as the repository reads it (scalars only). */
+export type FakeMarEntryRow = {
+  id: string;
+  facilityId: string;
+  patientId: string;
+  admissionId: string | null;
+  prescriptionId: string | null;
+  prescriptionLineId: string | null;
+  drug: string;
+  strength: string | null;
+  frequency: string;
+  route: string;
+  dueAt: Date;
+  status: string;
+  doseGiven: string | null;
+  administeredAt: Date | null;
+  administeredById: string | null;
+  notAdministeredReason: string | null;
+  comment: string | null;
+  prn: boolean;
+  timesGiven: number;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** A `fluid_entries` row as the repository reads it (scalars only). */
+export type FakeFluidEntryRow = {
+  id: string;
+  facilityId: string;
+  patientId: string;
+  admissionId: string | null;
+  direction: string;
+  route: string;
+  volumeMl: number;
+  recordedAt: Date;
+  recordedById: string | null;
+  recordedByName: string | null;
+  fluidType: string | null;
+  notes: string | null;
+  createdAt: Date;
+} & Record<string, unknown>;
+
+/** A `special_events` row as the repository reads it (scalars only). */
+export type FakeSpecialEventRow = {
+  id: string;
+  facilityId: string;
+  /** Null for a ward-level event — the relation then resolves to null. */
+  patientId: string | null;
+  admissionId: string | null;
+  wardId: string | null;
+  title: string;
+  details: string;
+  at: Date;
+  recordedById: string | null;
+  recordedByName: string;
+  actionTaken: string | null;
+  resolvedAt: Date | null;
+  createdAt: Date;
+} & Record<string, unknown>;
+
+/** A nursing row after the include resolves its `patient` (required). */
+export type FakeVitalReadingRowWithPatient = FakeVitalReadingRow & { patient: FakePatientRow };
+export type FakeClinicalTaskRowWithPatient = FakeClinicalTaskRow & { patient: FakePatientRow };
+export type FakeMarEntryRowWithPatient = FakeMarEntryRow & { patient: FakePatientRow };
+export type FakeFluidEntryRowWithPatient = FakeFluidEntryRow & { patient: FakePatientRow };
+
+/** A special-event row after the include — `patient` is null for a ward event. */
+export type FakeSpecialEventRowWithPatient = FakeSpecialEventRow & {
+  patient: FakePatientRow | null;
+};
+
+/** A `lab_requests` row as the repository reads it (scalars only). */
+export type FakeLabRequestRow = {
+  id: string;
+  facilityId: string;
+  /** The business id — `LAB/16/05/0301` — the wire exposes as `id`. */
+  labRequestId: string;
+  patientId: string;
+  clinicId: string | null;
+  encounterId: string | null;
+  orderedById: string | null;
+  testId: string | null;
+  panelId: string | null;
+  testName: string;
+  panelName: string | null;
+  businessUnit: string;
+  orderedVia: string;
+  requestedAt: Date;
+  /** `"Open Request"` (capital R) — see `LAB_STATES`. */
+  state: string;
+  priority: string;
+  clinicalNotes: string | null;
+  specimenTakenAt: Date | null;
+  /** Plain foreign key — no Prisma relation, resolved through `users`. */
+  specimenTakenById: string | null;
+  specimenReceivedAt: Date | null;
+  resultFilledAt: Date | null;
+  resultFilledById: string | null;
+  approvedAt: Date | null;
+  approvedById: string | null;
+  rejectedAt: Date | null;
+  rejectedReason: string | null;
+  cancelledAt: Date | null;
+  cancelReason: string | null;
+  hasCriticalResult: boolean;
+  billLineId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** A `lab_results` row as the nested `include.results` returns it. */
+export type FakeLabResultRow = {
+  id: string;
+  facilityId: string;
+  /** FK to the **row UUID** of `lab_requests`, not its business id. */
+  labRequestId: string;
+  testId: string | null;
+  test: string;
+  valueNumeric: number | null;
+  valueText: string | null;
+  unit: string | null;
+  referenceRange: string | null;
+  refLow: number | null;
+  refHigh: number | null;
+  flag: string | null;
+  isCritical: boolean;
+  criticalAcknowledgedAt: Date | null;
+  criticalAcknowledgedById: string | null;
+  performedAt: Date | null;
+  performedById: string | null;
+  notes: string | null;
+  /** Set = the result was withdrawn; the nested include excludes these. */
+  voidedAt: Date | null;
+  voidReason: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** An `imaging_requests` row as the repository reads it (scalars only). */
+export type FakeImagingRequestRow = {
+  id: string;
+  facilityId: string;
+  /** The business id — `SC16/05/04/0003` — the wire exposes as `id`. */
+  imagingRequestId: string;
+  patientId: string;
+  clinicId: string | null;
+  encounterId: string | null;
+  investigationId: string | null;
+  requestedById: string | null;
+  investigation: string;
+  businessUnit: string;
+  orderedVia: string;
+  requestedAt: Date;
+  /** `"Open request"` (lowercase r) — see `IMAGING_STATES`. */
+  state: string;
+  clinicalNotes: string | null;
+  bookedResourceId: string | null;
+  scheduledAt: Date | null;
+  capturedAt: Date | null;
+  reportedAt: Date | null;
+  reportedById: string | null;
+  reportNotes: string | null;
+  approvedAt: Date | null;
+  approvedById: string | null;
+  rejectedAt: Date | null;
+  rejectedReason: string | null;
+  cancelledAt: Date | null;
+  cancelReason: string | null;
+  billLineId: string | null;
+  /**
+   * **Not a column** — the fake's stand-in for the implicit m2m join table
+   * (`_ImagingRequestToAttachment`). The real client reaches these rows
+   * through `include.attachments`; the fake needs the join by id.
+   */
+  attachmentIds: string[];
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** An `attachments` row — the m2m only ever ships `fileName` on the wire. */
+export type FakeAttachmentRow = {
+  id: string;
+  facilityId: string;
+  patientId: string | null;
+  uploadedById: string | null;
+  ownerType: string;
+  ownerId: string;
+  title: string;
+  category: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  driver: string;
+  bucket: string | null;
+  key: string;
+  checksum: string;
+  scanStatus: string;
+  scanDetail: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  /** Set = soft-deleted; the nested include excludes these. */
+  deletedAt: Date | null;
+} & Record<string, unknown>;
+
+/** A lab row after the include resolves `patient` and `results`. */
+export type FakeLabRequestRowWithRelations = FakeLabRequestRow & {
+  patient: FakePatientRow;
+  results: FakeLabResultRow[];
+};
+
+/** An imaging row after the include resolves `patient` and `attachments`. */
+export type FakeImagingRequestRowWithRelations = FakeImagingRequestRow & {
+  patient: FakePatientRow;
+  attachments: FakeAttachmentRow[];
+};
+
+/** A `prescription_lines` row as the nested include returns it. */
+export type FakePrescriptionLineRow = {
+  id: string;
+  facilityId: string;
+  /** FK to the **row UUID** of `prescriptions`, not its business id. */
+  prescriptionId: string;
+  drugId: string | null;
+  generic: string;
+  brand: string;
+  strength: string;
+  frequency: string;
+  dose: string | null;
+  durationDays: number;
+  quantity: number;
+  refillable: boolean;
+  note: string | null;
+  sortOrder: number;
+  createdAt: Date;
+} & Record<string, unknown>;
+
+/** A `prescriptions` row as the repository reads it (scalars only). */
+export type FakePrescriptionRow = {
+  id: string;
+  facilityId: string;
+  /** The `RX/16/05/0401` business id — the wire exposes it as `id`. */
+  prescriptionId: string;
+  patientId: string;
+  clinicId: string | null;
+  encounterId: string | null;
+  prescribedById: string | null;
+  businessUnit: string;
+  formulary: string | null;
+  writtenAt: Date;
+  /** `"Encounter Chart/SOAP"` — see `PRESCRIPTION_WRITTEN_VIA`. */
+  writtenVia: string;
+  /** `"Open"` — see `PRESCRIPTION_STATES`. */
+  state: string;
+  /** `"Internal"` — see `PRESCRIPTION_ORIGINS`. */
+  origin: string;
+  allergyAlert: string | null;
+  allergyAlertAcknowledgedAt: Date | null;
+  substitutionFrom: string | null;
+  substitutionTo: string | null;
+  substitutionReason: string | null;
+  substitutedAt: Date | null;
+  dispensedAt: Date | null;
+  dispensedById: string | null;
+  /** The fake stores plain numbers; the real column is `Decimal(18,2)`. */
+  cost: number | null;
+  outstandingBill: number | null;
+  billLineId: string | null;
+  cancelledAt: Date | null;
+  cancelReason: string | null;
+  notes: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** A prescription row after the include resolves `patient` and `lines`. */
+export type FakePrescriptionRowWithRelations = FakePrescriptionRow & {
+  patient: FakePatientRow;
+  lines: FakePrescriptionLineRow[];
+};
+
+/** A `procedure_resources` row as the nested include returns it. */
+export type FakeProcedureResourceRow = {
+  id: string;
+  facilityId: string;
+  /** FK to the **row UUID** of `procedure_requests`, not its business id. */
+  procedureId: string;
+  /** "Surgeon", "Anaesthetist", "Scrub nurse", … — free text. */
+  role: string;
+  /** The wire maps this to `staff`. */
+  staffName: string;
+  staffId: string | null;
+  createdAt: Date;
+} & Record<string, unknown>;
+
+/** A `procedure_consumables` row as the nested include returns it. */
+export type FakeProcedureConsumableRow = {
+  id: string;
+  facilityId: string;
+  procedureId: string;
+  /** The wire maps this to `name`. */
+  item: string;
+  quantity: number;
+  unit: string | null;
+  consumableRequestId: string | null;
+  createdAt: Date;
+} & Record<string, unknown>;
+
+/** A `procedure_medications` row as the nested include returns it. */
+export type FakeProcedureMedicationRow = {
+  id: string;
+  facilityId: string;
+  procedureId: string;
+  drug: string;
+  dose: string | null;
+  route: string | null;
+  createdAt: Date;
+} & Record<string, unknown>;
+
+/** A `procedure_notes` row as the nested include returns it. */
+export type FakeProcedureNoteRow = {
+  id: string;
+  facilityId: string;
+  procedureId: string;
+  /** "Pre-procedure" | "Findings" | "Post-procedure"; the wire calls it `type`. */
+  noteType: string;
+  specialty: string;
+  body: string;
+  at: Date;
+  authoredById: string | null;
+  createdAt: Date;
+} & Record<string, unknown>;
+
+/** A `procedure_requests` row as the repository reads it (scalars only). */
+export type FakeProcedureRequestRow = {
+  id: string;
+  facilityId: string;
+  /** The business id — `RQ16/05/0112` — the wire exposes as `id`. */
+  procedureId: string;
+  patientId: string;
+  clinicId: string | null;
+  encounterId: string | null;
+  procedureTypeId: string | null;
+  requestedById: string | null;
+  location: string;
+  businessUnit: string;
+  category: string | null;
+  procedureName: string;
+  primaryDiagnosis: string | null;
+  requestNote: string | null;
+  referredBy: string | null;
+  /** "Open" | "Started" | "Concluded" | "Cancelled". */
+  status: string;
+  /** "Bill Now" | "Bill Later". */
+  billing: string;
+  /** "Procedure module" | "Patient profile". */
+  orderedVia: string;
+  requestedAt: Date;
+  scheduledAt: Date | null;
+  startedAt: Date | null;
+  startedById: string | null;
+  concludedAt: Date | null;
+  concludedById: string | null;
+  cancelledAt: Date | null;
+  cancelReason: string | null;
+  billLineId: string | null;
+  /**
+   * **Not a column** — the fake's stand-in for the implicit m2m join table
+   * (`_ProcedureRequestToAttachment`), mirroring `FakeImagingRequestRow`. The
+   * real client reaches these rows through `include.attachments`.
+   */
+  attachmentIds: string[];
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** A procedure row after the include resolves the patient and child lists. */
+export type FakeProcedureRequestRowWithRelations = FakeProcedureRequestRow & {
+  patient: FakePatientRow;
+  resources: FakeProcedureResourceRow[];
+  consumables: FakeProcedureConsumableRow[];
+  medications: FakeProcedureMedicationRow[];
+  notes: FakeProcedureNoteRow[];
+  attachments: FakeAttachmentRow[];
+};
+
+/** A `consumable_requests` row as the repository reads it (scalars only). */
+export type FakeConsumableRequestRow = {
+  id: string;
+  facilityId: string;
+  /** The business id — `NDC/16/05/0701` — the wire exposes as `id`. */
+  consumableRequestId: string;
+  patientId: string;
+  clinicId: string | null;
+  requestedById: string | null;
+  item: string;
+  onCombo: boolean;
+  businessUnit: string;
+  /** "Open" | "Filled" | "Completed" | "Cancelled". */
+  state: string;
+  quantity: number | null;
+  batch: string | null;
+  requestedAt: Date;
+  filledAt: Date | null;
+  completedAt: Date | null;
+  cancelledAt: Date | null;
+  cancelReason: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** A consumable request row after the include resolves `patient`. */
+export type FakeConsumableRequestRowWithRelations = FakeConsumableRequestRow & {
+  patient: FakePatientRow;
+};
+
+/** A `bill_lines` row as the repository reads it (scalars only). */
+export type FakeBillLineRow = {
+  id: string;
+  facilityId: string;
+  patientId: string;
+  encounterId: string | null;
+  admissionId: string | null;
+  clinicId: string | null;
+  /** One of the seven `BILLING_CATEGORIES`. */
+  category: string;
+  serviceCentre: string;
+  description: string;
+  quantity: number;
+  /** Money is stored as a plain number in the fake, like `Decimal` on the wire. */
+  unitPrice: number;
+  discount: number;
+  /** Denormalised: quantity × unitPrice − discount. */
+  amount: number;
+  orderedAt: Date;
+  /** False while the line sits in the unbilled queue. */
+  billed: boolean;
+  billedAt: Date | null;
+  invoiceId: string | null;
+  claimId: string | null;
+  sourceType: string | null;
+  sourceId: string | null;
+  /** The billing queue tab, one of `BILLING_TABS`. */
+  tab: string;
+  voidedAt: Date | null;
+  voidReason: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** A bill line after the include resolves `patient`. */
+export type FakeBillLineRowWithPatient = FakeBillLineRow & { patient: FakePatientRow };
+
+/** An `invoices` row as the repository reads it (scalars only). */
+export type FakeInvoiceRow = {
+  id: string;
+  facilityId: string;
+  /** The business column the wire exposes as `id`. */
+  invoiceNumber: string;
+  patientId: string;
+  /** "Private" | "Insurance". */
+  billingProfile: string;
+  insurerName: string | null;
+  policyNumber: string | null;
+  paCode: string | null;
+  subtotal: number;
+  discount: number;
+  vat: number;
+  total: number;
+  amountPaid: number;
+  balance: number;
+  issuedAt: Date;
+  voidedAt: Date | null;
+  voidReason: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** An invoice after the include resolves `patient`. */
+export type FakeInvoiceRowWithPatient = FakeInvoiceRow & { patient: FakePatientRow };
+
+/** A `claims` row as the repository reads it (scalars only). */
+export type FakeClaimRow = {
+  id: string;
+  facilityId: string;
+  /** The business id — `CLM/16/05/0501` — the wire exposes as `id`. */
+  claimId: string;
+  patientId: string;
+  invoiceId: string | null;
+  insurerName: string;
+  insurerCode: string | null;
+  policyNumber: string | null;
+  paCode: string | null;
+  amount: number;
+  approvedAmount: number | null;
+  /** "Draft" | "Open" | "Paid", plus "Rejected" once an insurer declines. */
+  state: string;
+  /** Denormalised count so the list renders without a join. */
+  lineCount: number;
+  raisedAt: Date;
+  submittedAt: Date | null;
+  paidAt: Date | null;
+  rejectedAt: Date | null;
+  rejectedReason: string | null;
+  responseDueAt: Date | null;
+  notes: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** A claim after the include resolves `patient`. */
+export type FakeClaimRowWithPatient = FakeClaimRow & { patient: FakePatientRow };
+
+/** A `physiotherapy_sessions` row as the repository reads it (scalars only). */
+export type FakePhysiotherapySessionRow = {
+  id: string;
+  facilityId: string;
+  /** The business id — `PT/16/05/0001` — the wire exposes as `id`. */
+  physiotherapyId: string;
+  patientId: string;
+  therapistId: string | null;
+  bookedAt: Date;
+  sessionsAvailable: number;
+  sessionsUsed: number;
+  /** Session-by-session notes, JSONB in the schema; read as an opaque value. */
+  sessionNotes: unknown;
+  dischargedAt: Date | null;
+  outcome: string | null;
+  notes: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** A physiotherapy session row after the include resolves `patient`. */
+export type FakePhysiotherapySessionRowWithPatient = FakePhysiotherapySessionRow & {
+  patient: FakePatientRow;
+};
+
+/** An `antenatal_enrollments` row as the repository reads it (scalars only). */
+export type FakeAntenatalEnrollmentRow = {
+  id: string;
+  facilityId: string;
+  /** Unique per facility — one active enrollment per patient. */
+  patientId: string;
+  bookedAt: Date;
+  /** "Routine" | "Complication". */
+  reason: string;
+  complicationNote: string | null;
+  obstetricianId: string | null;
+  /** Denormalised display name the wire renders as `obstetrician`. */
+  obstetricianName: string;
+  /** `@db.Date` — a date, not a timestamp. */
+  lmp: Date | null;
+  /** "Patient" | "Scan" | "Unknown". */
+  lmpSource: string;
+  edd: Date;
+  fatherName: string;
+  fatherPhone: string;
+  fatherBloodGroup: string | null;
+  gravida: number | null;
+  para: number | null;
+  miscarriages: number | null;
+  packagePlan: string | null;
+  /** Booking visits, JSONB; the wire has no home for them today. */
+  visits: unknown;
+  outcomeRecorded: boolean;
+  outcome: string | null;
+  outcomeAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** An antenatal enrollment row after the include resolves `patient`. */
+export type FakeAntenatalEnrollmentRowWithPatient = FakeAntenatalEnrollmentRow & {
+  patient: FakePatientRow;
+};
+
+/** A `medical_report_notes` row as the nested `include.notes` returns it. */
+export type FakeMedicalReportNoteRow = {
+  /** The row UUID — the wire never sees it fabricated (the mock's `MRN-1`). */
+  id: string;
+  facilityId: string;
+  reportId: string;
+  body: string;
+  at: Date;
+  authoredById: string | null;
+  createdAt: Date;
+} & Record<string, unknown>;
+
+/** A `medical_reports` row as the repository reads it (scalars only). */
+export type FakeMedicalReportRow = {
+  id: string;
+  facilityId: string;
+  /** The business id — `MR/16/05/0601` — the wire exposes as `id`. */
+  reportId: string;
+  patientId: string;
+  clinicId: string | null;
+  requestedById: string | null;
+  businessCentre: string;
+  medicalExam: string;
+  requestNote: string | null;
+  referredBy: string | null;
+  referralCompanyId: string | null;
+  /** "Open" | "Approved" | "Cancelled". */
+  state: string;
+  requestedAt: Date;
+  approvedAt: Date | null;
+  approvedById: string | null;
+  cancelledAt: Date | null;
+  cancelReason: string | null;
+  releasedAt: Date | null;
+  billLineId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** A medical report row after the patient, notes and company are resolved. */
+export type FakeMedicalReportRowWithRelations = FakeMedicalReportRow & {
+  patient: FakePatientRow;
+  notes: FakeMedicalReportNoteRow[];
+  referralCompany: FakeReferralCompanyRow | null;
+};
+
+/** A `referrals` row as the repository reads it (scalars only). */
+export type FakeReferralRow = {
+  /** The row UUID — there is no business-id column, so the wire's `id`. */
+  id: string;
+  facilityId: string;
+  companyId: string;
+  patientId: string | null;
+  referrerName: string;
+  phone: string;
+  reason: string | null;
+  responseDueAt: Date;
+  respondedAt: Date | null;
+  responseNotes: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** A referral row after the include resolves its `company`. */
+export type FakeReferralRowWithCompany = FakeReferralRow & { company: FakeReferralCompanyRow };
+
+export interface FakeState {
+  users: FakeUser[];
+  sessions: FakeSession[];
+  memberships: FakeMembership[];
+  audit: FakeAuditRow[];
+  patients: FakePatientRow[];
+  allergens: FakeAllergenRow[];
+  clinics: FakeClinicRow[];
+  resources: FakeResourceRow[];
+  referralCompanies: FakeReferralCompanyRow[];
+  appointments: FakeAppointmentRow[];
+  drugs: FakeDrugRow[];
+  drugBatches: FakeDrugBatchRow[];
+  medicalHistory: FakeMedicalHistoryRow[];
+  wards: FakeWardRow[];
+  beds: FakeBedRow[];
+  admissions: FakeAdmissionRow[];
+  encounters: FakeEncounterRow[];
+  vitalReadings: FakeVitalReadingRow[];
+  clinicalTasks: FakeClinicalTaskRow[];
+  marEntries: FakeMarEntryRow[];
+  fluidEntries: FakeFluidEntryRow[];
+  specialEvents: FakeSpecialEventRow[];
+  labRequests: FakeLabRequestRow[];
+  labResults: FakeLabResultRow[];
+  imagingRequests: FakeImagingRequestRow[];
+  attachments: FakeAttachmentRow[];
+  prescriptions: FakePrescriptionRow[];
+  prescriptionLines: FakePrescriptionLineRow[];
+  procedureRequests: FakeProcedureRequestRow[];
+  procedureResources: FakeProcedureResourceRow[];
+  procedureConsumables: FakeProcedureConsumableRow[];
+  procedureMedications: FakeProcedureMedicationRow[];
+  procedureNotes: FakeProcedureNoteRow[];
+  consumableRequests: FakeConsumableRequestRow[];
+  billLines: FakeBillLineRow[];
+  invoices: FakeInvoiceRow[];
+  claims: FakeClaimRow[];
+  physiotherapySessions: FakePhysiotherapySessionRow[];
+  antenatalEnrollments: FakeAntenatalEnrollmentRow[];
+  medicalReports: FakeMedicalReportRow[];
+  medicalReportNotes: FakeMedicalReportNoteRow[];
+  referrals: FakeReferralRow[];
+}
+
+export interface FakeSeed {
+  users?: readonly FakeUser[];
+  sessions?: readonly FakeSession[];
+  memberships?: readonly FakeMembership[];
+  patients?: readonly FakePatientRow[];
+  allergens?: readonly FakeAllergenRow[];
+  clinics?: readonly FakeClinicRow[];
+  resources?: readonly FakeResourceRow[];
+  referralCompanies?: readonly FakeReferralCompanyRow[];
+  appointments?: readonly FakeAppointmentRow[];
+  drugs?: readonly FakeDrugRow[];
+  drugBatches?: readonly FakeDrugBatchRow[];
+  medicalHistory?: readonly FakeMedicalHistoryRow[];
+  wards?: readonly FakeWardRow[];
+  beds?: readonly FakeBedRow[];
+  admissions?: readonly FakeAdmissionRow[];
+  encounters?: readonly FakeEncounterRow[];
+  vitalReadings?: readonly FakeVitalReadingRow[];
+  clinicalTasks?: readonly FakeClinicalTaskRow[];
+  marEntries?: readonly FakeMarEntryRow[];
+  fluidEntries?: readonly FakeFluidEntryRow[];
+  specialEvents?: readonly FakeSpecialEventRow[];
+  labRequests?: readonly FakeLabRequestRow[];
+  labResults?: readonly FakeLabResultRow[];
+  imagingRequests?: readonly FakeImagingRequestRow[];
+  attachments?: readonly FakeAttachmentRow[];
+  prescriptions?: readonly FakePrescriptionRow[];
+  prescriptionLines?: readonly FakePrescriptionLineRow[];
+  procedureRequests?: readonly FakeProcedureRequestRow[];
+  procedureResources?: readonly FakeProcedureResourceRow[];
+  procedureConsumables?: readonly FakeProcedureConsumableRow[];
+  procedureMedications?: readonly FakeProcedureMedicationRow[];
+  procedureNotes?: readonly FakeProcedureNoteRow[];
+  consumableRequests?: readonly FakeConsumableRequestRow[];
+  billLines?: readonly FakeBillLineRow[];
+  invoices?: readonly FakeInvoiceRow[];
+  claims?: readonly FakeClaimRow[];
+  physiotherapySessions?: readonly FakePhysiotherapySessionRow[];
+  antenatalEnrollments?: readonly FakeAntenatalEnrollmentRow[];
+  medicalReports?: readonly FakeMedicalReportRow[];
+  medicalReportNotes?: readonly FakeMedicalReportNoteRow[];
+  referrals?: readonly FakeReferralRow[];
+}
+
+/* ---------------------------------------------------------------- factories */
+
+export function fakeFacility(id: string, overrides: Partial<FakeSession["facility"]> = {}): FakeSession["facility"] {
+  return {
+    id,
+    name: "Meridian General",
+    slug: "meridian-general",
+    timezone: "Africa/Lagos",
+    currency: "NGN",
+    ...overrides,
+  };
+}
+
+export function fakeUser(overrides: Partial<FakeUser> = {}): FakeUser {
+  return {
+    id: "u-1",
+    email: "alice@meridian.example",
+    firstName: "Alice",
+    lastName: "Adeyemi",
+    title: null,
+    speciality: null,
+    status: "Active",
+    passwordHash: "not-a-real-hash",
+    passwordHistory: [],
+    mfaEnabled: false,
+    mustChangePassword: false,
+    passwordChangedAt: null,
+    passwordExpiresAt: null,
+    failedLoginCount: 0,
+    lockedUntil: null,
+    deletedAt: null,
+    roleBindings: [],
+    ...overrides,
+  };
+}
+
+export function fakeMembership(
+  userId: string,
+  facilityId: string,
+  overrides: Partial<FakeMembership> = {},
+): FakeMembership {
+  return {
+    userId,
+    facilityId,
+    isDefault: false,
+    active: true,
+    facility: { ...fakeFacility(facilityId), active: true },
+    ...overrides,
+  };
+}
+
+/** A live session, future-dated, belonging to `u-1` at `fac-1`. */
+export function fakeSession(overrides: Partial<FakeSession> = {}): FakeSession {
+  const now = new Date();
+  const hour = 3_600_000;
+  const facilityId = overrides.facilityId ?? "fac-1";
+  return {
+    id: randomUUID(),
+    userId: "u-1",
+    facilityId,
+    refreshTokenHash: "sha256-of-a-refresh-token",
+    rotatedFromId: null,
+    ipAddress: "127.0.0.1",
+    userAgent: "vitest",
+    lastUsedAt: now,
+    createdAt: now,
+    expiresAt: new Date(now.getTime() + 12 * hour),
+    absoluteExpiresAt: new Date(now.getTime() + 168 * hour),
+    revokedAt: null,
+    revokedReason: null,
+    facility: fakeFacility(facilityId),
+    ...overrides,
+  };
+}
+
+/** The first seed patient (`EMR/16/05/0001`) as the repository reads it. */
+export function fakePatient(overrides: Partial<FakePatientRow> = {}): FakePatientRow {
+  return {
+    id: "p-1",
+    facilityId: "fac-1",
+    emrId: "EMR/16/05/0001",
+    firstName: "Amara",
+    lastName: "Okonkwo",
+    middleName: null,
+    dateOfBirth: new Date("1984-03-12T00:00:00Z"),
+    sex: "Female",
+    phone: "+234 803 441 2287",
+    email: "amara.okonkwo@email.com",
+    bloodGroup: "O+",
+    billingProfile: "Insurance",
+    insurerName: "Zenith Health Assurance",
+    policyNumber: "ZH/4471/88210",
+    outstandingBalance: 148250,
+    creditLimit: 0,
+    registeredAt: new Date("2015-11-02T10:14:00Z"),
+    lastVisitAt: new Date("2026-10-04T11:20:00Z"),
+    deletedAt: null,
+    createdAt: new Date("2015-11-02T10:14:00Z"),
+    ...overrides,
+  };
+}
+
+/** A current, unretired allergen for the patient default `p-1` at `fac-1`. */
+export function fakeAllergen(patientId: string, overrides: Partial<FakeAllergenRow> = {}): FakeAllergenRow {
+  return {
+    id: randomUUID(),
+    facilityId: "fac-1",
+    patientId,
+    category: "Drug",
+    allergen: "Penicillin",
+    reaction: "Urticaria",
+    severity: "Severe",
+    effectiveFrom: new Date("2016-01-18T09:30:00Z"),
+    effectiveTo: null,
+    enteredAt: new Date("2016-01-18T09:30:00Z"),
+    retiredAt: null,
+    ...overrides,
+  };
+}
+
+/** The mock's first clinic — "General Outpatient", GOPD department. */
+export function fakeClinic(overrides: Partial<FakeClinicRow> = {}): FakeClinicRow {
+  return {
+    id: "cl-1",
+    facilityId: "fac-1",
+    name: "General Outpatient",
+    defaultDurationMinutes: 15,
+    active: true,
+    sortOrder: 0,
+    createdAt: new Date("2016-01-01T00:00:00Z"),
+    updatedAt: new Date("2016-01-01T00:00:00Z"),
+    ...overrides,
+  };
+}
+
+/** A bookable location, default "Consulting room 3". */
+export function fakeResource(overrides: Partial<FakeResourceRow> = {}): FakeResourceRow {
+  return {
+    id: "res-1",
+    facilityId: "fac-1",
+    name: "Consulting room 3",
+    kind: "Location",
+    available: true,
+    sortOrder: 0,
+    createdAt: new Date("2016-01-01T00:00:00Z"),
+    updatedAt: new Date("2016-01-01T00:00:00Z"),
+    ...overrides,
+  };
+}
+
+/** A referral company, default "Lakeside Medical Centre". */
+export function fakeReferralCompany(overrides: Partial<FakeReferralCompanyRow> = {}): FakeReferralCompanyRow {
+  return {
+    id: "ref-1",
+    facilityId: "fac-1",
+    name: "Lakeside Medical Centre",
+    contactPerson: "M. Bello",
+    phone: "+234 800 000 0000",
+    email: "referrals@lakeside.example",
+    address: null,
+    insurerCode: null,
+    active: true,
+    createdAt: new Date("2016-01-01T00:00:00Z"),
+    updatedAt: new Date("2016-01-01T00:00:00Z"),
+    ...overrides,
+  };
+}
+
+/** A formulary drug, default "Lasix" — the mock's first brand. */
+export function fakeDrug(overrides: Partial<FakeDrugRow> = {}): FakeDrugRow {
+  return {
+    id: "drug-1",
+    facilityId: "fac-1",
+    generic: "Furosemide",
+    brand: "Lasix",
+    strength: "40 mg",
+    form: "tablet",
+    formulary: null,
+    unit: "tab",
+    packSize: 1,
+    unitPrice: 0,
+    requiresColdChain: false,
+    controlled: false,
+    active: true,
+    createdAt: new Date("2016-01-01T00:00:00Z"),
+    updatedAt: new Date("2016-01-01T00:00:00Z"),
+    ...overrides,
+  };
+}
+
+/** A stock batch of `drug-1`, expiring 2018-04-30 with 240 units on hand. */
+export function fakeDrugBatch(overrides: Partial<FakeDrugBatchRow> = {}): FakeDrugBatchRow {
+  return {
+    id: "batch-1",
+    facilityId: "fac-1",
+    drugId: "drug-1",
+    batchNo: "FX-4471",
+    expiryDate: new Date("2018-04-30T00:00:00Z"),
+    stock: 240,
+    reserved: 0,
+    unitPrice: 0,
+    supplier: null,
+    receivedAt: new Date("2016-01-01T00:00:00Z"),
+    createdAt: new Date("2016-01-01T00:00:00Z"),
+    updatedAt: new Date("2016-01-01T00:00:00Z"),
+    ...overrides,
+  };
+}
+
+/** A current medical-history entry for `p-1` (`MH-01`-style, `effectiveTo` null). */
+export function fakeMedicalHistoryEntry(overrides: Partial<FakeMedicalHistoryRow> = {}): FakeMedicalHistoryRow {
+  return {
+    id: "mh-1",
+    facilityId: "fac-1",
+    patientId: "p-1",
+    condition: "Type 2 diabetes mellitus",
+    since: "2012-06-10",
+    status: "Chronic",
+    notes: "Poorly controlled on oral hypoglycaemics.",
+    effectiveFrom: new Date("2012-06-10T10:00:00Z"),
+    effectiveTo: null,
+    recordedAt: new Date("2012-06-10T10:00:00Z"),
+    enteredById: null,
+    retiredAt: null,
+    retireReason: null,
+    ...overrides,
+  };
+}
+
+/** The mock's first ward — "Male Medical Ward" (`MW`), the board's top group. */
+export function fakeWard(overrides: Partial<FakeWardRow> = {}): FakeWardRow {
+  return {
+    id: "w-1",
+    facilityId: "fac-1",
+    name: "Male Medical Ward",
+    code: "MW",
+    clinicId: null,
+    consultantId: null,
+    dailyCharge: 0,
+    active: true,
+    sortOrder: 0,
+    createdAt: new Date("2016-01-01T00:00:00Z"),
+    updatedAt: new Date("2016-01-01T00:00:00Z"),
+    ...overrides,
+  };
+}
+
+/** A live bed in ward `w-1`, label "MW-01", currently Available. */
+export function fakeBed(overrides: Partial<FakeBedRow> = {}): FakeBedRow {
+  return {
+    id: "bed-1",
+    facilityId: "fac-1",
+    wardId: "w-1",
+    label: "MW-01",
+    status: "Available",
+    reservedForPatientId: null,
+    reservedUntil: null,
+    dailyCharge: 0,
+    active: true,
+    sortOrder: 0,
+    notes: null,
+    createdAt: new Date("2016-01-01T00:00:00Z"),
+    updatedAt: new Date("2016-01-01T00:00:00Z"),
+    ...overrides,
+  };
+}
+
+/**
+ * The mock's first admission (`ADM/16/05/0201`): admitted, no bed assigned yet,
+ * so the wire derives `inbound: true` from `admittedAt` set + `bedId` null.
+ * `admittedAt` tracks `requestedAt` unless a test says otherwise — and an
+ * explicit `admittedAt: null` in `overrides` still wins, which is how a row
+ * that has been requested but not yet admitted is seeded.
+ */
+export function fakeAdmission(overrides: Partial<FakeAdmissionRow> = {}): FakeAdmissionRow {
+  const requestedAt = overrides.requestedAt ?? new Date("2016-05-04T08:55:00Z");
+  return {
+    id: "adm-1",
+    facilityId: "fac-1",
+    admissionId: "ADM/16/05/0201",
+    patientId: "p-1",
+    wardId: null,
+    bedId: null,
+    consultantId: "u-2",
+    referringDoctorName: null,
+    admittingDoctorId: null,
+    diagnosis: null,
+    requestedAt,
+    admittedAt: requestedAt,
+    bedChargeStartsAt: null,
+    expectedDischargeAt: null,
+    dischargeType: null,
+    dischargedAt: null,
+    dischargeFormCompletedAt: null,
+    dischargeSummary: null,
+    dischargedToFacilityName: null,
+    accruedBedCharges: 0,
+    lastBedChargeAt: null,
+    createdAt: requestedAt,
+    updatedAt: requestedAt,
+    ...overrides,
+  };
+}
+
+/**
+ * A `Confirmed`, non-cancelled appointment for patient `p-1` at `fac-1`, booked
+ * into clinic `cl-1` / room `res-1` with clinician `u-2`. `endsAt` is derived
+ * from `startsAt` + `durationMinutes` unless both are overridden.
+ */
+export function fakeAppointment(overrides: Partial<FakeAppointmentRow> = {}): FakeAppointmentRow {
+  const startsAt = overrides.startsAt ?? new Date("2016-05-04T08:00:00Z");
+  const durationMinutes = overrides.durationMinutes ?? 20;
+  return {
+    id: "a-1",
+    facilityId: "fac-1",
+    appointmentId: "APT/16/05/0101",
+    patientId: "p-1",
+    clinicId: "cl-1",
+    clinicianId: "u-2",
+    roomResourceId: "res-1",
+    department: "GOPD",
+    appointmentType: "Follow up visit",
+    state: "Confirmed",
+    startsAt,
+    endsAt: new Date(startsAt.getTime() + durationMinutes * 60_000),
+    durationMinutes,
+    walkIn: false,
+    referredBy: null,
+    referralCompanyId: null,
+    checkedIn: true,
+    checkedInAt: null,
+    cancelledAt: null,
+    cancelReason: null,
+    notes: null,
+    createdAt: startsAt,
+    updatedAt: startsAt,
+    ...overrides,
+  };
+}
+
+/**
+ * A `Checked in` encounter for patient `p-1` at `fac-1`, chart at step 7 —
+ * the mock's first row (`ENC/16/05/0041`).
+ */
+export function fakeEncounter(overrides: Partial<FakeEncounterRow> = {}): FakeEncounterRow {
+  const scheduledAt = overrides.scheduledAt ?? new Date("2016-05-04T08:00:00Z");
+  return {
+    id: "enc-1",
+    facilityId: "fac-1",
+    encounterId: "ENC/16/05/0041",
+    patientId: "p-1",
+    clinicId: "cl-1",
+    clinicianId: "u-2",
+    appointmentId: null,
+    encounterType: "Follow up visit",
+    state: "Checked in",
+    scheduledAt,
+    startedAt: null,
+    concludedAt: null,
+    currentStep: 7,
+    signedOff: false,
+    signedOffAt: null,
+    signedOffById: null,
+    primaryDiagnosis: null,
+    diagnosisCodes: [],
+    referredTo: null,
+    referredSpecialisation: null,
+    referringFacilityName: null,
+    disposition: null,
+    summary: null,
+    createdAt: scheduledAt,
+    updatedAt: scheduledAt,
+    ...overrides,
+  };
+}
+
+/**
+ * The mock's first observation (the `VR-01` values): a stable vitals set that
+ * scores **EWS 4 — Medium risk** through `domain/ews.ts`, so a default row
+ * exercises the derivation rather than hiding it at zero. `recordedAt` is
+ * factored out so an ordering test can override the time alone.
+ */
+export function fakeVitalReading(overrides: Partial<FakeVitalReadingRow> = {}): FakeVitalReadingRow {
+  const recordedAt = overrides.recordedAt ?? new Date("2016-05-04T09:30:00Z");
+  return {
+    id: "vr-1",
+    facilityId: "fac-1",
+    patientId: "p-1",
+    admissionId: null,
+    recordedAt,
+    recordedById: "u-2",
+    recordedByName: "N. Eze",
+    respiratoryRate: 22,
+    oxygenSaturation: 94,
+    temperature: 37.4,
+    systolic: 128,
+    diastolic: 84,
+    pulse: 96,
+    avpu: "A",
+    painScore: null,
+    bloodGlucose: null,
+    criticalFlag: false,
+    notes: null,
+    amendedFromId: null,
+    voidedAt: null,
+    voidReason: null,
+    createdAt: recordedAt,
+    ...overrides,
+  };
+}
+
+/** The mock's first task (`CT-01`): Blood pressure, due, one result logged. */
+export function fakeClinicalTask(overrides: Partial<FakeClinicalTaskRow> = {}): FakeClinicalTaskRow {
+  const startsAt = overrides.startsAt ?? new Date("2016-05-04T08:00:00Z");
+  return {
+    id: "ct-1",
+    facilityId: "fac-1",
+    patientId: "p-1",
+    admissionId: null,
+    category: "Blood pressure",
+    taskCount: 6,
+    interval: "4 hourly",
+    intervalMinutes: 240,
+    startsAt,
+    completedCount: 2,
+    lastReading: "128/84",
+    lastCompletedAt: null,
+    status: "Due",
+    dueTimes: [],
+    assignedToId: null,
+    completedById: null,
+    completedAt: null,
+    notes: null,
+    createdAt: startsAt,
+    updatedAt: startsAt,
+    ...overrides,
+  };
+}
+
+/** The mock's first MAR row (`MAR-01`): administered, dose recorded. */
+export function fakeMarEntry(overrides: Partial<FakeMarEntryRow> = {}): FakeMarEntryRow {
+  const dueAt = overrides.dueAt ?? new Date("2016-05-04T09:00:00Z");
+  return {
+    id: "mar-1",
+    facilityId: "fac-1",
+    patientId: "p-1",
+    admissionId: null,
+    prescriptionId: null,
+    prescriptionLineId: null,
+    drug: "Furosemide",
+    strength: "40 mg",
+    frequency: "12 hourly",
+    route: "IV",
+    dueAt,
+    status: "Due",
+    doseGiven: null,
+    administeredAt: null,
+    administeredById: null,
+    notAdministeredReason: null,
+    comment: null,
+    prn: false,
+    timesGiven: 0,
+    createdAt: dueAt,
+    updatedAt: dueAt,
+    ...overrides,
+  };
+}
+
+/** The mock's first balance entry (`FE-01`): 500 ml IV in, early morning. */
+export function fakeFluidEntry(overrides: Partial<FakeFluidEntryRow> = {}): FakeFluidEntryRow {
+  const recordedAt = overrides.recordedAt ?? new Date("2016-05-04T07:30:00Z");
+  return {
+    id: "fe-1",
+    facilityId: "fac-1",
+    patientId: "p-1",
+    admissionId: null,
+    direction: "Input",
+    route: "IV",
+    volumeMl: 500,
+    recordedAt,
+    recordedById: "u-2",
+    recordedByName: "N. Eze",
+    fluidType: null,
+    notes: null,
+    createdAt: recordedAt,
+    ...overrides,
+  };
+}
+
+/**
+ * The mock's first event (`SE-01`): a patient-level falls assessment. Override
+ * `patientId: null` (and set `wardId`) for a ward-level event.
+ */
+export function fakeSpecialEvent(overrides: Partial<FakeSpecialEventRow> = {}): FakeSpecialEventRow {
+  const at = overrides.at ?? new Date("2016-05-04T06:20:00Z");
+  return {
+    id: "se-1",
+    facilityId: "fac-1",
+    patientId: "p-1",
+    admissionId: null,
+    wardId: null,
+    title: "Falls risk assessment",
+    details: "High falls risk. Bed rails raised, call bell within reach, attendant requested.",
+    at,
+    recordedById: "u-2",
+    recordedByName: "N. Eze",
+    actionTaken: null,
+    resolvedAt: null,
+    createdAt: at,
+    ...overrides,
+  };
+}
+
+/**
+ * The mock's first lab request (`LAB/16/05/0301`): a panel member, urgent,
+ * specimen collected, awaiting approval. `specimenTakenById` points at
+ * `u-3` — a taker that is **not** seeded by default, so a bare row
+ * exercises the raw-id fallback until a test seeds the `users` row.
+ */
+export function fakeLabRequest(overrides: Partial<FakeLabRequestRow> = {}): FakeLabRequestRow {
+  const requestedAt = overrides.requestedAt ?? new Date("2016-05-04T09:34:00Z");
+  return {
+    id: "lr-1",
+    facilityId: "fac-1",
+    patientId: "p-1",
+    labRequestId: "LAB/16/05/0301",
+    clinicId: null,
+    encounterId: null,
+    orderedById: null,
+    testId: null,
+    panelId: null,
+    testName: "Fasting blood sugar",
+    panelName: "Diabetes panel",
+    businessUnit: "Central Laboratory",
+    orderedVia: "Chart/SOAP",
+    requestedAt,
+    state: "Awaiting approval",
+    priority: "Urgent",
+    clinicalNotes: null,
+    specimenTakenAt: new Date("2016-05-04T09:41:00Z"),
+    specimenTakenById: "u-3",
+    specimenReceivedAt: new Date("2016-05-04T09:50:00Z"),
+    resultFilledAt: null,
+    resultFilledById: null,
+    approvedAt: null,
+    approvedById: null,
+    rejectedAt: null,
+    rejectedReason: null,
+    cancelledAt: null,
+    cancelReason: null,
+    hasCriticalResult: false,
+    billLineId: null,
+    createdAt: requestedAt,
+    updatedAt: requestedAt,
+    ...overrides,
+  };
+}
+
+/**
+ * The mock's first result line (`11.4 mmol/L`, Abnormal High): a numeric
+ * analyte stored in `valueNumeric`, so the default row exercises the
+ * numeric-to-string mapping. Override with `valueText` for a textual result.
+ */
+export function fakeLabResult(overrides: Partial<FakeLabResultRow> = {}): FakeLabResultRow {
+  const createdAt = overrides.createdAt ?? new Date("2016-05-04T09:45:00Z");
+  return {
+    id: "lres-1",
+    facilityId: "fac-1",
+    labRequestId: "lr-1",
+    testId: null,
+    test: "Fasting blood sugar",
+    valueNumeric: 11.4,
+    valueText: null,
+    unit: "mmol/L",
+    referenceRange: "3.9 – 5.5",
+    refLow: null,
+    refHigh: null,
+    flag: "Abnormal High",
+    isCritical: false,
+    criticalAcknowledgedAt: null,
+    criticalAcknowledgedById: null,
+    performedAt: null,
+    performedById: null,
+    notes: null,
+    voidedAt: null,
+    voidReason: null,
+    createdAt,
+    updatedAt: createdAt,
+    ...overrides,
+  };
+}
+
+/**
+ * The mock's first imaging request (`SC16/05/04/0003`): a chest X-ray,
+ * captured, with no report yet. No attachments by default — the mock's seeds
+ * never set them either; push a `fakeAttachment` and list its id in
+ * `attachmentIds` to exercise the m2m.
+ */
+export function fakeImagingRequest(overrides: Partial<FakeImagingRequestRow> = {}): FakeImagingRequestRow {
+  const requestedAt = overrides.requestedAt ?? new Date("2016-05-04T09:02:00Z");
+  return {
+    id: "ir-1",
+    facilityId: "fac-1",
+    patientId: "p-1",
+    imagingRequestId: "SC16/05/04/0003",
+    clinicId: null,
+    encounterId: null,
+    investigationId: null,
+    requestedById: null,
+    investigation: "Chest X-ray",
+    businessUnit: "Radiology",
+    orderedVia: "Chart/SOAP",
+    requestedAt,
+    state: "Captured",
+    clinicalNotes: null,
+    bookedResourceId: null,
+    scheduledAt: null,
+    capturedAt: new Date("2016-05-04T09:45:00Z"),
+    reportedAt: null,
+    reportedById: null,
+    reportNotes: null,
+    approvedAt: null,
+    approvedById: null,
+    rejectedAt: null,
+    rejectedReason: null,
+    cancelledAt: null,
+    cancelReason: null,
+    billLineId: null,
+    attachmentIds: [],
+    createdAt: requestedAt,
+    updatedAt: requestedAt,
+    ...overrides,
+  };
+}
+
+/**
+ * A stored study file. `scanStatus` defaults to `"pending"` — the schema's
+ * own default — so nothing silently reads as cleared.
+ */
+export function fakeAttachment(overrides: Partial<FakeAttachmentRow> = {}): FakeAttachmentRow {
+  const createdAt = overrides.createdAt ?? new Date("2016-05-04T09:46:00Z");
+  return {
+    id: "att-1",
+    facilityId: "fac-1",
+    patientId: "p-1",
+    uploadedById: "u-2",
+    ownerType: "imaging_request",
+    ownerId: "ir-1",
+    title: "Chest X-ray — PA view",
+    category: "Imaging",
+    fileName: "chest-xray-pa.jpg",
+    mimeType: "image/jpeg",
+    sizeBytes: 248_113,
+    driver: "local",
+    bucket: null,
+    key: "fac-1/imaging/ir-1/chest-xray-pa.jpg",
+    checksum: "sha256:0f9c8a7d6e5b4c3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a",
+    scanStatus: "pending",
+    scanDetail: null,
+    createdAt,
+    updatedAt: createdAt,
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+/**
+ * The mock's first prescription (`RX/16/05/0401`): open, written through the
+ * Chart/SOAP, no formulary, no substitution, no cost. Add lines with
+ * `fakePrescriptionLine()` and list their `prescriptionId` as this row's UUID.
+ */
+export function fakePrescription(overrides: Partial<FakePrescriptionRow> = {}): FakePrescriptionRow {
+  const writtenAt = overrides.writtenAt ?? new Date("2016-05-04T09:18:00Z");
+  return {
+    id: "rx-1",
+    facilityId: "fac-1",
+    prescriptionId: "RX/16/05/0401",
+    patientId: "p-1",
+    clinicId: null,
+    encounterId: null,
+    prescribedById: null,
+    businessUnit: "Main Pharmacy",
+    formulary: null,
+    writtenAt,
+    writtenVia: "Encounter Chart/SOAP",
+    state: "Open",
+    origin: "Internal",
+    allergyAlert: null,
+    allergyAlertAcknowledgedAt: null,
+    substitutionFrom: null,
+    substitutionTo: null,
+    substitutionReason: null,
+    substitutedAt: null,
+    dispensedAt: null,
+    dispensedById: null,
+    cost: null,
+    outstandingBill: null,
+    billLineId: null,
+    cancelledAt: null,
+    cancelReason: null,
+    notes: null,
+    createdAt: writtenAt,
+    updatedAt: writtenAt,
+    ...overrides,
+  };
+}
+
+/**
+ * The mock's first prescription line (`Furosemide 40 mg`): `prescriptionId`
+ * points at the parent's row UUID (`rx-1` by default), because the fake joins
+ * lines to the parent by that column exactly as the schema's FK does.
+ */
+export function fakePrescriptionLine(overrides: Partial<FakePrescriptionLineRow> = {}): FakePrescriptionLineRow {
+  return {
+    id: "pl-1",
+    facilityId: "fac-1",
+    prescriptionId: "rx-1",
+    drugId: null,
+    generic: "Furosemide",
+    brand: "Lasix",
+    strength: "40 mg",
+    frequency: "12 hourly",
+    dose: "40 mg",
+    durationDays: 5,
+    quantity: 1,
+    refillable: false,
+    note: null,
+    sortOrder: 0,
+    createdAt: new Date("2016-05-04T09:18:00Z"),
+    ...overrides,
+  };
+}
+
+/**
+ * The mock's first procedure (`RQ16/05/0112`): open, ordered via the Procedure
+ * module, bill later. Add children with the `fakeProcedure*` factories, each
+ * pointing its `procedureId` at this row's UUID (`pr-1` by default) the way the
+ * schema's FK does.
+ */
+export function fakeProcedureRequest(overrides: Partial<FakeProcedureRequestRow> = {}): FakeProcedureRequestRow {
+  const requestedAt = overrides.requestedAt ?? new Date("2016-05-04T11:00:00Z");
+  return {
+    id: "pr-1",
+    facilityId: "fac-1",
+    procedureId: "RQ16/05/0112",
+    patientId: "p-1",
+    clinicId: null,
+    encounterId: null,
+    procedureTypeId: null,
+    requestedById: null,
+    location: "Operating Theatre 2",
+    businessUnit: "Surgery",
+    category: "Major / surgical",
+    procedureName: "Laparoscopic cholecystectomy",
+    primaryDiagnosis: "Acute cholecystitis",
+    requestNote: null,
+    referredBy: null,
+    status: "Open",
+    billing: "Bill Later",
+    orderedVia: "Procedure module",
+    requestedAt,
+    scheduledAt: null,
+    startedAt: null,
+    startedById: null,
+    concludedAt: null,
+    concludedById: null,
+    cancelledAt: null,
+    cancelReason: null,
+    billLineId: null,
+    attachmentIds: [],
+    createdAt: requestedAt,
+    updatedAt: requestedAt,
+    ...overrides,
+  };
+}
+
+/** A theatre-team member: `role` + `staffName`, pointed at the parent's UUID. */
+export function fakeProcedureResource(overrides: Partial<FakeProcedureResourceRow> = {}): FakeProcedureResourceRow {
+  return {
+    id: "pres-1",
+    facilityId: "fac-1",
+    procedureId: "pr-1",
+    role: "Surgeon",
+    staffName: "Dr. T. Abubakar",
+    staffId: null,
+    createdAt: new Date("2016-05-04T11:00:00Z"),
+    ...overrides,
+  };
+}
+
+/** A consumable line (`item` / `quantity`) on a procedure request. */
+export function fakeProcedureConsumable(overrides: Partial<FakeProcedureConsumableRow> = {}): FakeProcedureConsumableRow {
+  return {
+    id: "pc-1",
+    facilityId: "fac-1",
+    procedureId: "pr-1",
+    item: "Surgicel",
+    quantity: 4,
+    unit: null,
+    consumableRequestId: null,
+    createdAt: new Date("2016-05-04T11:00:00Z"),
+    ...overrides,
+  };
+}
+
+/**
+ * A `procedure_medications` row. The wire composes `drug` / `dose` / `route`
+ * into one display string, so the default mirrors the mock's
+ * `"Cefuroxime 1.5 g IV"`.
+ */
+export function fakeProcedureMedication(overrides: Partial<FakeProcedureMedicationRow> = {}): FakeProcedureMedicationRow {
+  return {
+    id: "pm-1",
+    facilityId: "fac-1",
+    procedureId: "pr-1",
+    drug: "Cefuroxime",
+    dose: "1.5 g",
+    route: "IV",
+    createdAt: new Date("2016-05-04T11:00:00Z"),
+    ...overrides,
+  };
+}
+
+/** A `procedure_notes` row — the wire exposes its row UUID as `note.id`. */
+export function fakeProcedureNote(overrides: Partial<FakeProcedureNoteRow> = {}): FakeProcedureNoteRow {
+  const at = overrides.at ?? new Date("2016-05-04T18:30:00Z");
+  return {
+    id: "pn-1",
+    facilityId: "fac-1",
+    procedureId: "pr-1",
+    noteType: "Pre-procedure",
+    specialty: "Surgeon",
+    body: "Consent obtained and signed. Nil by mouth since 22:00.",
+    at,
+    authoredById: null,
+    createdAt: at,
+    ...overrides,
+  };
+}
+
+/**
+ * The mock's first consumable request (`NDC/16/05/0701`): open, not on a combo,
+ * no quantity / batch / cancel reason yet.
+ */
+export function fakeConsumableRequest(overrides: Partial<FakeConsumableRequestRow> = {}): FakeConsumableRequestRow {
+  const requestedAt = overrides.requestedAt ?? new Date("2016-05-04T08:35:00Z");
+  return {
+    id: "cr-1",
+    facilityId: "fac-1",
+    consumableRequestId: "NDC/16/05/0701",
+    patientId: "p-1",
+    clinicId: null,
+    requestedById: null,
+    item: "Sterile gauze 10 x 10 cm",
+    onCombo: false,
+    businessUnit: "Accident and Emergency",
+    state: "Open",
+    quantity: null,
+    batch: null,
+    requestedAt,
+    filledAt: null,
+    completedAt: null,
+    cancelledAt: null,
+    cancelReason: null,
+    createdAt: requestedAt,
+    updatedAt: requestedAt,
+    ...overrides,
+  };
+}
+
+/**
+ * A loose `bill_lines` row for the default patient `p-1` at `fac-1`: an
+ * unbilled lab charge, not voided, in the "Unbilled" tab.
+ */
+export function fakeBillLine(overrides: Partial<FakeBillLineRow> = {}): FakeBillLineRow {
+  const orderedAt = overrides.orderedAt ?? new Date("2016-05-04T08:14:00Z");
+  return {
+    id: "bl-1",
+    facilityId: "fac-1",
+    patientId: "p-1",
+    encounterId: null,
+    admissionId: null,
+    clinicId: null,
+    category: "Lab",
+    serviceCentre: "Central Laboratory",
+    description: "Urine microscopy",
+    quantity: 1,
+    unitPrice: 8500,
+    discount: 0,
+    amount: 8500,
+    orderedAt,
+    billed: false,
+    billedAt: null,
+    invoiceId: null,
+    claimId: null,
+    sourceType: null,
+    sourceId: null,
+    tab: "Unbilled",
+    voidedAt: null,
+    voidReason: null,
+    createdAt: orderedAt,
+    updatedAt: orderedAt,
+    ...overrides,
+  };
+}
+
+/** An `invoices` row for the patient default `p-1` at `fac-1`, unpaid. */
+export function fakeInvoice(overrides: Partial<FakeInvoiceRow> = {}): FakeInvoiceRow {
+  const issuedAt = overrides.issuedAt ?? new Date("2016-05-04T10:00:00Z");
+  return {
+    id: "inv-1",
+    facilityId: "fac-1",
+    invoiceNumber: "INV-2016-0001",
+    patientId: "p-1",
+    billingProfile: "Insurance",
+    insurerName: "Zenith Health Assurance",
+    policyNumber: "ZH/4471/88210",
+    paCode: null,
+    subtotal: 148250,
+    discount: 0,
+    vat: 0,
+    total: 148250,
+    amountPaid: 0,
+    balance: 148250,
+    issuedAt,
+    voidedAt: null,
+    voidReason: null,
+    createdAt: issuedAt,
+    updatedAt: issuedAt,
+    ...overrides,
+  };
+}
+
+/**
+ * A `claims` row for the patient default `p-1` at `fac-1` — open, one line,
+ * no PA code and no payment yet. Mirrors the mock's `CLM/16/05/0502` shape but
+ * with the seed patient's insurer.
+ */
+export function fakeClaim(overrides: Partial<FakeClaimRow> = {}): FakeClaimRow {
+  const raisedAt = overrides.raisedAt ?? new Date("2016-05-04T08:40:00Z");
+  return {
+    id: "clm-1",
+    facilityId: "fac-1",
+    claimId: "CLM/16/05/0501",
+    patientId: "p-1",
+    invoiceId: null,
+    insurerName: "Zenith Health Assurance",
+    insurerCode: "ZH",
+    policyNumber: "ZH/4471/88210",
+    paCode: null,
+    amount: 148250,
+    approvedAmount: null,
+    state: "Draft",
+    lineCount: 4,
+    raisedAt,
+    submittedAt: null,
+    paidAt: null,
+    rejectedAt: null,
+    rejectedReason: null,
+    responseDueAt: null,
+    notes: null,
+    createdAt: raisedAt,
+    updatedAt: raisedAt,
+    ...overrides,
+  };
+}
+
+/**
+ * The mock's first physiotherapy registration (`PT/16/05/0001`): six sessions
+ * available, a post-operative knee note. `therapistId` is unset by default.
+ */
+export function fakePhysiotherapySession(
+  overrides: Partial<FakePhysiotherapySessionRow> = {},
+): FakePhysiotherapySessionRow {
+  const bookedAt = overrides.bookedAt ?? new Date("2016-05-04T13:00:00Z");
+  return {
+    id: "phy-1",
+    facilityId: "fac-1",
+    physiotherapyId: "PT/16/05/0001",
+    patientId: "p-1",
+    therapistId: null,
+    bookedAt,
+    sessionsAvailable: 6,
+    sessionsUsed: 0,
+    sessionNotes: [],
+    dischargedAt: null,
+    outcome: null,
+    notes: "Post-operative knee ROM. Continue active quadriceps strengthening.",
+    createdAt: bookedAt,
+    updatedAt: bookedAt,
+    ...overrides,
+  };
+}
+
+/**
+ * The mock's first antenatal enrollment (`EMR/16/05/0009`, Adaeze Nwankwo):
+ * routine, a scan-sourced LMP of `2015-11-06` and EDD `2016-08-13`.
+ */
+export function fakeAntenatalEnrollment(
+  overrides: Partial<FakeAntenatalEnrollmentRow> = {},
+): FakeAntenatalEnrollmentRow {
+  const bookedAt = overrides.bookedAt ?? new Date("2016-05-02T11:30:00Z");
+  return {
+    id: "anc-1",
+    facilityId: "fac-1",
+    patientId: "p-1",
+    bookedAt,
+    reason: "Routine",
+    complicationNote: null,
+    obstetricianId: null,
+    obstetricianName: "Dr. F. Lawal",
+    lmp: new Date("2015-11-06T00:00:00Z"),
+    lmpSource: "Scan",
+    edd: new Date("2016-08-13T00:00:00Z"),
+    fatherName: "Chidi Nwankwo",
+    fatherPhone: "+234 803 226 1187",
+    fatherBloodGroup: "O+",
+    gravida: 2,
+    para: 1,
+    miscarriages: null,
+    packagePlan: "Standard ANC package",
+    visits: [],
+    outcomeRecorded: false,
+    outcome: null,
+    outcomeAt: null,
+    createdAt: bookedAt,
+    updatedAt: bookedAt,
+    ...overrides,
+  };
+}
+
+/**
+ * The mock's first medical-report note (`MRN-1`): the accreditation note on the
+ * approved `MR/16/05/0602` report. The wire exposes the row UUID, not `MRN-1`.
+ */
+export function fakeMedicalReportNote(
+  overrides: Partial<FakeMedicalReportNoteRow> = {},
+): FakeMedicalReportNoteRow {
+  const at = overrides.at ?? new Date("2016-05-02T14:30:00Z");
+  return {
+    id: "mrn-1",
+    facilityId: "fac-1",
+    /** FK to the **row UUID** of `medical_reports`, not its business id. */
+    reportId: "mr-1",
+    body: "Patient has established chronic kidney disease, stage 4. Unable to resume previous occupation.",
+    at,
+    authoredById: null,
+    createdAt: at,
+    ...overrides,
+  };
+}
+
+/**
+ * The mock's first medical report (`MR/16/05/0601`): open, occupational health,
+ * referred by Lakeside's HR. Add notes with `fakeMedicalReportNote`, pointing
+ * `reportId` at this row's UUID (`mr-1` by default).
+ */
+export function fakeMedicalReport(overrides: Partial<FakeMedicalReportRow> = {}): FakeMedicalReportRow {
+  const requestedAt = overrides.requestedAt ?? new Date("2016-05-03T10:00:00Z");
+  return {
+    id: "mr-1",
+    facilityId: "fac-1",
+    reportId: "MR/16/05/0601",
+    patientId: "p-1",
+    clinicId: null,
+    requestedById: null,
+    businessCentre: "Occupational Health",
+    medicalExam: "Pre-employment medical examination",
+    requestNote: "Employment clearance requested by employer",
+    referredBy: "Human Resources, Lakeside",
+    referralCompanyId: null,
+    state: "Open",
+    requestedAt,
+    approvedAt: null,
+    approvedById: null,
+    cancelledAt: null,
+    cancelReason: null,
+    releasedAt: null,
+    billLineId: null,
+    createdAt: requestedAt,
+    updatedAt: requestedAt,
+    ...overrides,
+  };
+}
+
+/**
+ * The mock's first referral (`RF-01`): Lakeside referrer, forty-eight hour
+ * response window. There is no business-id column — the wire's `id` is this
+ * row's UUID; `RF-01` was only a mock placeholder.
+ */
+export function fakeReferral(overrides: Partial<FakeReferralRow> = {}): FakeReferralRow {
+  const createdAt = overrides.createdAt ?? new Date("2016-04-30T09:00:00Z");
+  return {
+    id: "ref-1",
+    facilityId: "fac-1",
+    companyId: "ref-1",
+    patientId: null,
+    referrerName: "Dr. B. Adeyemi",
+    phone: "+234 1 448 2200",
+    reason: null,
+    responseDueAt: new Date("2016-05-02T09:00:00Z"),
+    respondedAt: null,
+    responseNotes: null,
+    createdAt,
+    updatedAt: createdAt,
+    ...overrides,
+  };
+}
+
+/* --------------------------------------------------------------- matching */
+
+type Row = Record<string, unknown>;
+
+function asTime(value: unknown): number | null {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "string") {
+    const t = Date.parse(value);
+    return Number.isNaN(t) ? null : t;
+  }
+  return typeof value === "number" ? value : null;
+}
+
+function equalValues(a: unknown, b: unknown): boolean {
+  if (a instanceof Date && typeof b === "string") return a.toISOString() === b;
+  if (b instanceof Date && typeof a === "string") return b.toISOString() === a;
+  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+  return a === b;
+}
+
+/**
+ * Ordering for `gt/gte/lt/lte`: dates and timestamps via `asTime`, everything
+ * else by string comparison. Prisma sorts text columns this way, so a keyset
+ * tiebreaker on `id` (a UUID) legitimately builds `{ id: { gt: cursorId } }` —
+ * the fake must answer `gt` on a UUID, not assume every ordering is a timestamp.
+ */
+function compareOrdered(a: unknown, b: unknown): number | null {
+  const at = asTime(a);
+  const bt = asTime(b);
+  if (at !== null && bt !== null) return at - bt;
+  if (typeof a === "string" && typeof b === "string") return a < b ? -1 : a > b ? 1 : 0;
+  return null;
+}
+
+function matchesOperator(actual: unknown, operator: string, operand: unknown): boolean {
+  switch (operator) {
+    case "gt":
+    case "gte":
+    case "lt":
+    case "lte": {
+      const cmp = compareOrdered(actual, operand);
+      if (cmp === null) return false;
+      return (
+        operator === "gt" ? cmp > 0 :
+        operator === "gte" ? cmp >= 0 :
+        operator === "lt" ? cmp < 0 :
+        cmp <= 0
+      );
+    }
+    case "not":
+      return !equalValues(actual, operand);
+    case "in":
+      return Array.isArray(operand) && operand.some((candidate) => equalValues(actual, candidate));
+    default:
+      throw new Error(`fake-db: unsupported where operator "${operator}"`);
+  }
+}
+
+/** Prisma's `where` grammar, including the `AND`/`OR` a keyset cursor builds. */
+const OPERATOR_KEYS = new Set(["gt", "gte", "lt", "lte", "not", "in"]);
+
+function matchesWhere(row: Row, where: Row): boolean {
+  for (const [key, value] of Object.entries(where)) {
+    if (key === "AND") {
+      const clauses = Array.isArray(value) ? value : [value];
+      if (!clauses.every((clause) => matchesWhere(row, clause as Row))) return false;
+      continue;
+    }
+    if (key === "OR") {
+      if (!Array.isArray(value) || !value.some((clause) => matchesWhere(row, clause as Row))) return false;
+      continue;
+    }
+    const actual = row[key];
+    if (value !== null && typeof value === "object" && !(value instanceof Date)) {
+      const inner = value as Row;
+      const keys = Object.keys(inner);
+      if (keys.length > 0 && keys.every((k) => OPERATOR_KEYS.has(k))) {
+        for (const [op, operand] of Object.entries(inner)) {
+          if (!matchesOperator(actual, op, operand)) return false;
+        }
+      } else {
+        // A nested relation condition (`{ patient: { emrId } }`): the row's
+        // field must itself be an object satisfying the sub-where. `AND`/`OR`
+        // inside the sub-where are handled by the recursive call.
+        if (actual === null || typeof actual !== "object") return false;
+        if (!matchesWhere(actual as Row, inner)) return false;
+      }
+    } else if (!equalValues(actual, value)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function compareValues(a: unknown, b: unknown): number {
+  if (a instanceof Date || b instanceof Date) {
+    const at = asTime(a);
+    const bt = asTime(b);
+    if (at === null || bt === null) return 0;
+    return at - bt;
+  }
+  if (typeof a === "string" && typeof b === "string") return a < b ? -1 : a > b ? 1 : 0;
+  const at = asTime(a);
+  const bt = asTime(b);
+  if (at !== null && bt !== null) return at - bt;
+  return 0;
+}
+
+interface OrderSpec {
+  field: string;
+  direction: "asc" | "desc";
+}
+
+/** Prisma `orderBy` is `{ [field]: "asc" | "desc" }[]`; normalise to specs. */
+function normaliseOrder(orderBy: unknown): OrderSpec[] {
+  const list =
+    orderBy === undefined || orderBy === null ? [] : Array.isArray(orderBy) ? orderBy : [orderBy];
+  const specs: OrderSpec[] = [];
+  for (const entry of list) {
+    if (typeof entry !== "object" || entry === null) continue;
+    for (const [field, direction] of Object.entries(entry as Row)) {
+      specs.push({ field, direction: direction === "asc" ? "asc" : "desc" });
+    }
+  }
+  return specs;
+}
+
+function sortRows(rows: Row[], orderBy: unknown): Row[] {
+  const specs = normaliseOrder(orderBy);
+  if (specs.length === 0) return rows;
+  return [...rows].sort((a, b) => {
+    for (const spec of specs) {
+      const cmp = compareValues(a[spec.field], b[spec.field]);
+      if (cmp !== 0) return spec.direction === "asc" ? cmp : -cmp;
+    }
+    return 0;
+  });
+}
+
+/** Applies Prisma `update` data, honouring `{ increment: n }`. */
+function applyData(row: Row, data: Row): void {
+  for (const [key, value] of Object.entries(data)) {
+    if (value !== null && typeof value === "object" && !(value instanceof Date)) {
+      const increment = (value as Row)["increment"];
+      if (typeof increment === "number") {
+        const current = row[key];
+        row[key] = (typeof current === "number" ? current : 0) + increment;
+        continue;
+      }
+    }
+    row[key] = value;
+  }
+}
+
+/* ------------------------------------------------------------ the database */
+
+type AllergenIncludeSpec = { where?: Row; orderBy?: unknown };
+type PatientIncludeSpec = { allergens?: AllergenIncludeSpec };
+type WardIncludeSpec = { beds?: { where?: Row; orderBy?: unknown } };
+/** The nested list spec `include.results` / `include.attachments` carries. */
+type NestedListIncludeSpec = { where?: Row; orderBy?: unknown };
+
+export interface FakeDb {
+  /** The object the tests install as the mocked Prisma client. */
+  client: {
+    user: {
+      findUnique(input: { where: { email?: string; id?: string } }): Promise<FakeUser | null>;
+      findMany(input: { where: Row; select?: Row }): Promise<FakeUser[]>;
+      update(input: { where: { id: string }; data: Row }): Promise<FakeUser>;
+    };
+    session: {
+      findUnique(input: { where: { id?: string; refreshTokenHash?: string } }): Promise<FakeSession | null>;
+      findFirst(
+        input: { where: Row },
+      ): Promise<(FakeSession & { user?: FakeSessionUser }) | null>;
+      findMany(input: { where?: Row; orderBy?: unknown; take?: number }): Promise<FakeSession[]>;
+      create(input: { data: Row }): Promise<FakeSession>;
+      update(input: { where: { id: string }; data: Row }): Promise<FakeSession>;
+      updateMany(input: { where: Row; data: Row }): Promise<{ count: number }>;
+    };
+    userFacility: {
+      findMany(input: { where: { userId: string } }): Promise<FakeMembership[]>;
+    };
+    auditLog: {
+      findFirst(input: { where: { facilityId: string } }): Promise<{ sequence: bigint; hash: string | null } | null>;
+      create(input: { data: Row }): Promise<FakeAuditRow>;
+    };
+    patient: {
+      findFirst(
+        input: { where: Row; include?: PatientIncludeSpec },
+      ): Promise<(FakePatientRow & { allergens: FakeAllergenRow[] }) | null>;
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: PatientIncludeSpec },
+      ): Promise<Array<FakePatientRow & { allergens: FakeAllergenRow[] }>>;
+    };
+    appointment: {
+      findFirst(
+        input: { where: Row; include?: Row },
+      ): Promise<FakeAppointmentRowWithRelations | null>;
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakeAppointmentRowWithRelations[]>;
+    };
+    encounter: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakeEncounterRowWithRelations[]>;
+    };
+    clinic: {
+      findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeClinicRow[]>;
+    };
+    resource: {
+      findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeResourceRow[]>;
+    };
+    referralCompany: {
+      findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeReferralCompanyRow[]>;
+    };
+    medicalHistoryEntry: {
+      findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeMedicalHistoryRowWithPatient[]>;
+    };
+    drugBatch: {
+      findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeDrugBatchRowWithDrug[]>;
+    };
+    bed: {
+      findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeBedRow[]>;
+    };
+    ward: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; include?: WardIncludeSpec },
+      ): Promise<FakeWardRowWithBeds[]>;
+    };
+    admission: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakeAdmissionRowWithRelations[]>;
+      count(input: { where?: Row }): Promise<number>;
+    };
+    vitalReading: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakeVitalReadingRowWithPatient[]>;
+    };
+    clinicalTask: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakeClinicalTaskRowWithPatient[]>;
+      count(input: { where?: Row }): Promise<number>;
+    };
+    marEntry: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakeMarEntryRowWithPatient[]>;
+    };
+    fluidEntry: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakeFluidEntryRowWithPatient[]>;
+    };
+    specialEvent: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakeSpecialEventRowWithPatient[]>;
+    };
+    labRequest: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakeLabRequestRowWithRelations[]>;
+      count(input: { where?: Row }): Promise<number>;
+    };
+    imagingRequest: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakeImagingRequestRowWithRelations[]>;
+      count(input: { where?: Row }): Promise<number>;
+    };
+    prescription: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakePrescriptionRowWithRelations[]>;
+      count(input: { where?: Row }): Promise<number>;
+    };
+    procedureRequest: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakeProcedureRequestRowWithRelations[]>;
+      count(input: { where?: Row }): Promise<number>;
+    };
+    consumableRequest: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakeConsumableRequestRowWithRelations[]>;
+    };
+    billLine: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakeBillLineRowWithPatient[]>;
+    };
+    invoice: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakeInvoiceRowWithPatient[]>;
+    };
+    claim: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakeClaimRowWithPatient[]>;
+      count(input: { where?: Row }): Promise<number>;
+    };
+    physiotherapySession: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakePhysiotherapySessionRowWithPatient[]>;
+    };
+    antenatalEnrollment: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakeAntenatalEnrollmentRowWithPatient[]>;
+    };
+    medicalReport: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakeMedicalReportRowWithRelations[]>;
+    };
+    referral: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakeReferralRowWithCompany[]>;
+    };
+    drug: {
+      findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeDrugRow[]>;
+    };
+    $transaction(arg: unknown, options?: unknown): Promise<unknown>;
+    $queryRaw(...args: unknown[]): Promise<unknown[]>;
+    $executeRaw(...args: unknown[]): Promise<unknown[]>;
+    $queryRawUnsafe(...args: unknown[]): Promise<unknown[]>;
+    $executeRawUnsafe(...args: unknown[]): Promise<unknown>;
+  };
+  state: FakeState;
+  reset(seed?: FakeSeed): void;
+}
+
+export function createFakeDb(): FakeDb {
+  const state: FakeState = {
+    users: [],
+    sessions: [],
+    memberships: [],
+    audit: [],
+    patients: [],
+    allergens: [],
+    clinics: [],
+    resources: [],
+    referralCompanies: [],
+    appointments: [],
+    drugs: [],
+    drugBatches: [],
+    medicalHistory: [],
+    wards: [],
+    beds: [],
+    admissions: [],
+    encounters: [],
+    vitalReadings: [],
+    clinicalTasks: [],
+    marEntries: [],
+    fluidEntries: [],
+    specialEvents: [],
+    labRequests: [],
+    labResults: [],
+    imagingRequests: [],
+    attachments: [],
+    prescriptions: [],
+    prescriptionLines: [],
+    procedureRequests: [],
+    procedureResources: [],
+    procedureConsumables: [],
+    procedureMedications: [],
+    procedureNotes: [],
+    consumableRequests: [],
+    billLines: [],
+    invoices: [],
+    claims: [],
+    physiotherapySessions: [],
+    antenatalEnrollments: [],
+    medicalReports: [],
+    medicalReportNotes: [],
+    referrals: [],
+  };
+
+  /** Attaches the `include.allergens` sub-query result to one patient row. */
+  function withAllergens(
+    row: FakePatientRow,
+    include: PatientIncludeSpec | undefined,
+  ): FakePatientRow & { allergens: FakeAllergenRow[] } {
+    const spec = include?.allergens;
+    if (spec === undefined) return { ...row, allergens: [] };
+    // Local consts so narrowing survives into the filter callbacks (a property
+    // access is not narrowed inside a closure).
+    const allergenWhere = spec.where;
+    const allergenOrder = spec.orderBy;
+    let rows = state.allergens.filter((a) => a.patientId === row.id);
+    if (allergenWhere !== undefined) rows = rows.filter((a) => matchesWhere(a, allergenWhere));
+    if (allergenOrder !== undefined) rows = sortRows(rows, allergenOrder) as FakeAllergenRow[];
+    return { ...row, allergens: rows };
+  }
+
+  /**
+   * Resolves the five relations an appointment row carries on the wire. Because
+   * the appointment `where` can reference relations (`{ patient: { emrId } }`),
+   * the fake attaches these **before** filtering — like a real query planner,
+   * only in reverse order.
+   */
+  function withAppointmentRelations(
+    row: FakeAppointmentRow,
+    _include: Row | undefined,
+  ): FakeAppointmentRowWithRelations {
+    const patient = state.patients.find((p) => p.id === row.patientId);
+    if (patient === undefined) {
+      throw new Error(`fake-db: appointment ${row.appointmentId} references patient ${row.patientId}, not seeded`);
+    }
+    const clinic = row.clinicId === null ? null : state.clinics.find((c) => c.id === row.clinicId) ?? null;
+    const clinician = row.clinicianId === null ? null : state.users.find((u) => u.id === row.clinicianId) ?? null;
+    const room = row.roomResourceId === null ? null : state.resources.find((r) => r.id === row.roomResourceId) ?? null;
+    const referralCompany =
+      row.referralCompanyId === null
+        ? null
+        : state.referralCompanies.find((rc) => rc.id === row.referralCompanyId) ?? null;
+    return { ...row, patient, clinic, clinician, room, referralCompany };
+  }
+
+  /** Attaches the `include.drug` result to a drug-batch row before matching. */
+  function withDrugRelations(row: FakeDrugBatchRow): FakeDrugBatchRowWithDrug {
+    const drug = state.drugs.find((d) => d.id === row.drugId);
+    if (drug === undefined) {
+      throw new Error(`fake-db: drug batch ${row.batchNo} references drug ${row.drugId}, not seeded`);
+    }
+    return { ...row, drug };
+  }
+
+  /**
+   * Resolves the three relations an encounter row carries on the wire. Because
+   * the encounter `where` can reference relations (`{ patient: { emrId } }`),
+   * the fake attaches these **before** filtering — like a real query planner,
+   * only in reverse order. `clinic` / `clinician` resolve-or-null (their
+   * columns are nullable); a missing `patient` is a seed bug and says so.
+   */
+  function withEncounterRelations(
+    row: FakeEncounterRow,
+    _include: Row | undefined,
+  ): FakeEncounterRowWithRelations {
+    const patient = state.patients.find((p) => p.id === row.patientId);
+    if (patient === undefined) {
+      throw new Error(`fake-db: encounter ${row.encounterId} references patient ${row.patientId}, not seeded`);
+    }
+    const clinic = row.clinicId === null ? null : state.clinics.find((c) => c.id === row.clinicId) ?? null;
+    const clinician = row.clinicianId === null ? null : state.users.find((u) => u.id === row.clinicianId) ?? null;
+    return { ...row, patient, clinic, clinician };
+  }
+
+  /**
+   * Resolves the relations an admission row carries on the wire. Because the
+   * admission `where` can reference relations (`{ patient: { emrId } }`), the
+   * fake attaches the patient **before** filtering — like a real query planner,
+   * only in reverse order. `bedId` / `consultantId` are plain foreign keys the
+   * wire reads as values, so they resolve through their own reads instead.
+   */
+  function withAdmissionRelations(
+    row: FakeAdmissionRow,
+    _include: Row | undefined,
+  ): FakeAdmissionRowWithRelations {
+    const patient = state.patients.find((p) => p.id === row.patientId);
+    if (patient === undefined) {
+      throw new Error(`fake-db: admission ${row.admissionId} references patient ${row.patientId}, not seeded`);
+    }
+    return { ...row, patient };
+  }
+
+  /**
+   * Resolves the `beds` include on a ward, mirroring `withAllergens`: the nested
+   * spec's `where` / `orderBy` are applied here, so the board's
+   * `sortOrder` / `label` ordering is the fake's ordering too. Without the spec
+   * the ward carries an empty list, the way a scalar-only read would.
+   */
+  function withWardRelations(
+    row: FakeWardRow,
+    include: WardIncludeSpec | undefined,
+  ): FakeWardRowWithBeds {
+    const spec = include?.beds;
+    if (spec === undefined) return { ...row, beds: [] };
+    // Local consts so narrowing survives into the filter callbacks (a property
+    // access is not narrowed inside a closure).
+    const bedsWhere = spec.where;
+    const bedsOrder = spec.orderBy;
+    let beds = state.beds.filter((b) => b.wardId === row.id);
+    if (bedsWhere !== undefined) beds = beds.filter((b) => matchesWhere(b, bedsWhere));
+    if (bedsOrder !== undefined) beds = sortRows(beds, bedsOrder) as FakeBedRow[];
+    return { ...row, beds };
+  }
+
+  /** Attaches the `include.patient` (`emrId` + `deletedAt`) to a medical-history row. */
+  function withMedicalHistoryPatient(row: FakeMedicalHistoryRow): FakeMedicalHistoryRowWithPatient {
+    const patient = state.patients.find((p) => p.id === row.patientId);
+    if (patient === undefined) {
+      throw new Error(`fake-db: medical history ${row.id} references patient ${row.patientId}, not seeded`);
+    }
+    // `deletedAt` is included so the EMR-branch relation filter
+    // (`{ patient: { emrId, deletedAt: null } }`) can run before the wire maps.
+    return { ...row, patient: { emrId: patient.emrId, deletedAt: patient.deletedAt } };
+  }
+
+  /**
+   * Attaches `include.patient` to one of the four nursing models whose
+   * `patientId` is required (vitals, tasks, MAR, fluids). Like every other
+   * relation helper the attach happens **before** matching, so the `?patient=`
+   * relation filter (`{ patient: { emrId, deletedAt: null } }`) runs the way it
+   * does in SQL. A missing patient is a seed bug and says so.
+   */
+  function withRequiredPatient<T extends { patientId: string }>(
+    row: T,
+    description: string,
+  ): T & { patient: FakePatientRow } {
+    const patient = state.patients.find((p) => p.id === row.patientId);
+    if (patient === undefined) {
+      throw new Error(`fake-db: ${description} references patient ${row.patientId}, not seeded`);
+    }
+    return { ...row, patient };
+  }
+
+  /**
+   * The same attach for `special_events`, where `patientId` is nullable: a
+   * ward-level event resolves its relation to **null** (a valid row, not a seed
+   * bug) and must still be matchable by the relation filter.
+   */
+  function withSpecialEventPatient(
+    row: FakeSpecialEventRow,
+  ): FakeSpecialEventRowWithPatient {
+    if (row.patientId === null) return { ...row, patient: null };
+    const patient = state.patients.find((p) => p.id === row.patientId);
+    if (patient === undefined) {
+      throw new Error(`fake-db: special event ${row.id} references patient ${row.patientId}, not seeded`);
+    }
+    return { ...row, patient };
+  }
+
+  /**
+   * Resolves the two relations a lab request carries — `patient` and the
+   * nested `results` sub-query — **before** matching, like every other
+   * relation helper (a query planner, only in reverse order), so the
+   * `?patient=` relation filter runs as it does in SQL. The nested spec's
+   * `where` (`voidedAt: null`) and `orderBy` are applied here, mirroring
+   * `withAllergens`; without the spec the request carries no results, the
+   * way a scalar-only read would.
+   */
+  function withLabRequestRelations(
+    row: FakeLabRequestRow,
+    include: Row | undefined,
+  ): FakeLabRequestRowWithRelations {
+    const patient = state.patients.find((p) => p.id === row.patientId);
+    if (patient === undefined) {
+      throw new Error(`fake-db: lab request ${row.labRequestId} references patient ${row.patientId}, not seeded`);
+    }
+    const spec = (include as { results?: NestedListIncludeSpec } | undefined)?.results;
+    if (spec === undefined) return { ...row, patient, results: [] };
+    // Local consts so narrowing survives into the filter callbacks (a property
+    // access is not narrowed inside a closure).
+    const resultsWhere = spec.where;
+    const resultsOrder = spec.orderBy;
+    let results = state.labResults.filter((r) => r.labRequestId === row.id);
+    if (resultsWhere !== undefined) results = results.filter((r) => matchesWhere(r, resultsWhere));
+    if (resultsOrder !== undefined) results = sortRows(results, resultsOrder) as FakeLabResultRow[];
+    return { ...row, patient, results };
+  }
+
+  /**
+   * Resolves the two relations an imaging request carries — `patient` and
+   * the implicit-m2m `attachments` (joined through the fake-only
+   * `attachmentIds`, since there is no join-table column to filter on) —
+   * before matching, so the `?patient=` relation filter runs as it does in
+   * SQL. The nested spec's `where` (`deletedAt: null`) and `orderBy` are
+   * applied here, mirroring `withAllergens`.
+   */
+  function withImagingRequestRelations(
+    row: FakeImagingRequestRow,
+    include: Row | undefined,
+  ): FakeImagingRequestRowWithRelations {
+    const patient = state.patients.find((p) => p.id === row.patientId);
+    if (patient === undefined) {
+      throw new Error(`fake-db: imaging request ${row.imagingRequestId} references patient ${row.patientId}, not seeded`);
+    }
+    const spec = (include as { attachments?: NestedListIncludeSpec } | undefined)?.attachments;
+    if (spec === undefined) return { ...row, patient, attachments: [] };
+    // Local consts so narrowing survives into the filter callbacks (a property
+    // access is not narrowed inside a closure).
+    const attachmentsWhere = spec.where;
+    const attachmentsOrder = spec.orderBy;
+    let attachments = state.attachments.filter((a) => row.attachmentIds.includes(a.id));
+    if (attachmentsWhere !== undefined) attachments = attachments.filter((a) => matchesWhere(a, attachmentsWhere));
+    if (attachmentsOrder !== undefined) attachments = sortRows(attachments, attachmentsOrder) as FakeAttachmentRow[];
+    return { ...row, patient, attachments };
+  }
+
+  /**
+   * Resolves the `patient` relation and the nested `lines` sub-query on a
+   * prescription, mirroring `withLabRequestRelations`: the patient is attached
+   * **before** matching so the `{ patient: { emrId, deletedAt: null } }`
+   * relation filter runs as it does in SQL, and the nested spec's `where` /
+   * `orderBy` are applied to the parent's lines (joined by the line's
+   * `prescriptionId` FK, which points at the parent's row UUID).
+   */
+  function withPrescriptionRelations(
+    row: FakePrescriptionRow,
+    include: Row | undefined,
+  ): FakePrescriptionRowWithRelations {
+    const patient = state.patients.find((p) => p.id === row.patientId);
+    if (patient === undefined) {
+      throw new Error(`fake-db: prescription ${row.prescriptionId} references patient ${row.patientId}, not seeded`);
+    }
+    const spec = (include as { lines?: NestedListIncludeSpec } | undefined)?.lines;
+    if (spec === undefined) return { ...row, patient, lines: [] };
+    // Local consts so narrowing survives into the filter callbacks (a property
+    // access is not narrowed inside a closure).
+    const linesWhere = spec.where;
+    const linesOrder = spec.orderBy;
+    let lines = state.prescriptionLines.filter((l) => l.prescriptionId === row.id);
+    if (linesWhere !== undefined) lines = lines.filter((l) => matchesWhere(l, linesWhere));
+    if (linesOrder !== undefined) lines = sortRows(lines, linesOrder) as FakePrescriptionLineRow[];
+    return { ...row, patient, lines };
+  }
+
+  /**
+   * Resolves the six relations a procedure request carries — `patient`, the
+   * `resources` / `consumables` / `medications` / `notes` child tables and the
+   * implicit-m2m `attachments` (joined through the fake-only `attachmentIds`,
+   * as imaging does) — **before** matching, so the `?patient=` relation filter
+   * runs as it does in SQL. Each nested spec's `where` / `orderBy` is applied
+   * here, mirroring `withLabRequestRelations`; a child spec left off the
+   * include yields an empty list, the way a scalar-only read would.
+   */
+  function withProcedureRequestRelations(
+    row: FakeProcedureRequestRow,
+    include: Row | undefined,
+  ): FakeProcedureRequestRowWithRelations {
+    const patient = state.patients.find((p) => p.id === row.patientId);
+    if (patient === undefined) {
+      throw new Error(`fake-db: procedure request ${row.procedureId} references patient ${row.patientId}, not seeded`);
+    }
+    const specs = include as
+      | {
+          resources?: NestedListIncludeSpec;
+          consumables?: NestedListIncludeSpec;
+          medications?: NestedListIncludeSpec;
+          notes?: NestedListIncludeSpec;
+          attachments?: NestedListIncludeSpec;
+        }
+      | undefined;
+
+    // Local consts (the spec's `where` / `orderBy`) so narrowing survives into
+    // the filter callbacks — a property access is not narrowed in a closure.
+    function resolveChildren<T extends { procedureId: string }>(
+      source: T[],
+      spec: NestedListIncludeSpec | undefined,
+    ): T[] {
+      if (spec === undefined) return [];
+      const childWhere = spec.where;
+      const childOrder = spec.orderBy;
+      let children = source.filter((c) => c.procedureId === row.id);
+      if (childWhere !== undefined) children = children.filter((c) => matchesWhere(c, childWhere));
+      if (childOrder !== undefined) children = sortRows(children, childOrder) as T[];
+      return children;
+    }
+
+    const resources = resolveChildren(state.procedureResources, specs?.resources);
+    const consumables = resolveChildren(state.procedureConsumables, specs?.consumables);
+    const medications = resolveChildren(state.procedureMedications, specs?.medications);
+    const notes = resolveChildren(state.procedureNotes, specs?.notes);
+
+    const attachmentSpec = specs?.attachments;
+    let attachments: FakeAttachmentRow[] = [];
+    if (attachmentSpec !== undefined) {
+      const attachmentWhere = attachmentSpec.where;
+      const attachmentOrder = attachmentSpec.orderBy;
+      attachments = state.attachments.filter((a) => row.attachmentIds.includes(a.id));
+      if (attachmentWhere !== undefined) attachments = attachments.filter((a) => matchesWhere(a, attachmentWhere));
+      if (attachmentOrder !== undefined) attachments = sortRows(attachments, attachmentOrder) as FakeAttachmentRow[];
+    }
+
+    return { ...row, patient, resources, consumables, medications, notes, attachments };
+  }
+
+  /**
+   * Resolves the `patient` relation on a consumable request **before**
+   * matching, so the `{ patient: { emrId, deletedAt: null } }` relation filter
+   * runs as it does in SQL. A missing patient is a seed bug and says so.
+   */
+  function withConsumableRequestRelations(
+    row: FakeConsumableRequestRow,
+    _include: Row | undefined,
+  ): FakeConsumableRequestRowWithRelations {
+    const patient = state.patients.find((p) => p.id === row.patientId);
+    if (patient === undefined) {
+      throw new Error(`fake-db: consumable request ${row.consumableRequestId} references patient ${row.patientId}, not seeded`);
+    }
+    return { ...row, patient };
+  }
+
+  /**
+   * Resolves the `patient` relation on a bill line / invoice / claim **before**
+   * matching, so the `{ patient: { emrId, deletedAt: null } }` relation filter
+   * runs as it does in SQL. A missing patient is a seed bug and says so.
+   */
+  function withBillLinePatient(row: FakeBillLineRow): FakeBillLineRowWithPatient {
+    return withRequiredPatient(row, "bill line");
+  }
+
+  function withInvoicePatient(row: FakeInvoiceRow): FakeInvoiceRowWithPatient {
+    return withRequiredPatient(row, "invoice");
+  }
+
+  function withClaimPatient(row: FakeClaimRow): FakeClaimRowWithPatient {
+    return withRequiredPatient(row, "claim");
+  }
+
+  /**
+   * Resolves the `patient` relation on a physiotherapy session **before**
+   * matching, so the `{ patient: { emrId, deletedAt: null } }` relation filter
+   * runs as it does in SQL. A missing patient is a seed bug and says so.
+   */
+  function withPhysiotherapySessionPatient(
+    row: FakePhysiotherapySessionRow,
+  ): FakePhysiotherapySessionRowWithPatient {
+    return withRequiredPatient(row, `physiotherapy session ${row.physiotherapyId}`);
+  }
+
+  /**
+   * Resolves the `patient` relation on an antenatal enrollment **before**
+   * matching, so the `{ patient: { emrId, deletedAt: null } }` relation filter
+   * runs as it does in SQL. A missing patient is a seed bug and says so.
+   */
+  function withAntenatalEnrollmentPatient(
+    row: FakeAntenatalEnrollmentRow,
+  ): FakeAntenatalEnrollmentRowWithPatient {
+    return withRequiredPatient(row, `antenatal enrollment ${row.id}`);
+  }
+
+  /**
+   * Resolves the three relations a medical report carries — `patient`, the
+   * nested `notes` sub-query and the nullable `referralCompany` — **before**
+   * matching, so the `?patient=` relation filter runs as it does in SQL. The
+   * nested spec's `where` / `orderBy` are applied here, mirroring
+   * `withLabRequestRelations`; without the spec the report carries no notes.
+   */
+  function withMedicalReportRelations(
+    row: FakeMedicalReportRow,
+    include: Row | undefined,
+  ): FakeMedicalReportRowWithRelations {
+    const patient = state.patients.find((p) => p.id === row.patientId);
+    if (patient === undefined) {
+      throw new Error(`fake-db: medical report ${row.reportId} references patient ${row.patientId}, not seeded`);
+    }
+    const referralCompany =
+      row.referralCompanyId === null
+        ? null
+        : state.referralCompanies.find((rc) => rc.id === row.referralCompanyId) ?? null;
+    const spec = (include as { notes?: NestedListIncludeSpec } | undefined)?.notes;
+    if (spec === undefined) return { ...row, patient, notes: [], referralCompany };
+    // Local consts so narrowing survives into the filter callbacks (a property
+    // access is not narrowed inside a closure).
+    const notesWhere = spec.where;
+    const notesOrder = spec.orderBy;
+    let notes = state.medicalReportNotes.filter((n) => n.reportId === row.id);
+    if (notesWhere !== undefined) notes = notes.filter((n) => matchesWhere(n, notesWhere));
+    if (notesOrder !== undefined) notes = sortRows(notes, notesOrder) as FakeMedicalReportNoteRow[];
+    return { ...row, patient, notes, referralCompany };
+  }
+
+  /**
+   * Resolves the `company` relation on a referral **before** matching. The
+   * column is required (no null company), so a missing company is a seed bug
+   * and says so.
+   */
+  function withReferralCompanyRelation(row: FakeReferralRow): FakeReferralRowWithCompany {
+    const company = state.referralCompanies.find((rc) => rc.id === row.companyId);
+    if (company === undefined) {
+      throw new Error(`fake-db: referral ${row.id} references company ${row.companyId}, not seeded`);
+    }
+    return { ...row, company };
+  }
+
+  const client: FakeDb["client"] = {
+    user: {
+      findUnique: ({ where }) => {
+        if (where.email !== undefined) return Promise.resolve(state.users.find((u) => u.email === where.email) ?? null);
+        if (where.id !== undefined) return Promise.resolve(state.users.find((u) => u.id === where.id) ?? null);
+        return Promise.resolve(null);
+      },
+      // The inpatient lists resolve `consultantId` with one batched read
+      // (`id: { in: [...] }`), which is why this delegate exists at all.
+      findMany: ({ where }) => Promise.resolve(state.users.filter((u) => matchesWhere(u, where))),
+      update: ({ where, data }) => {
+        const row = state.users.find((u) => u.id === where.id);
+        if (!row) throw new Error("fake-db: user.update matched no row");
+        applyData(row, data);
+        return Promise.resolve({ ...row });
+      },
+    },
+    session: {
+      findUnique: ({ where }) => {
+        if (where.id !== undefined) return Promise.resolve(state.sessions.find((s) => s.id === where.id) ?? null);
+        if (where.refreshTokenHash !== undefined)
+          return Promise.resolve(state.sessions.find((s) => s.refreshTokenHash === where.refreshTokenHash) ?? null);
+        return Promise.resolve(null);
+      },
+      findFirst: ({ where }) => {
+        const row = state.sessions.find((s) => matchesWhere(s, where));
+        if (row === undefined) return Promise.resolve(null);
+        // `authenticate` selects the owning `user` in the same query; attach it so
+        // the row genuinely carries what the real select would.
+        const user = state.users.find((u) => u.id === row.userId);
+        return Promise.resolve(
+          user === undefined
+            ? { ...row }
+            : {
+                ...row,
+                user: {
+                  id: user.id,
+                  email: user.email,
+                  firstName: user.firstName,
+                  lastName: user.lastName,
+                  status: user.status,
+                  passwordChangedAt: user.passwordChangedAt,
+                  deletedAt: user.deletedAt,
+                  roleBindings: user.roleBindings,
+                },
+              },
+        );
+      },
+      findMany: ({ where = {}, orderBy, take }) => {
+        const filtered = state.sessions.filter((s) => matchesWhere(s, where));
+        const ordered = sortRows(filtered, orderBy) as FakeSession[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+      create: ({ data }) => {
+        const now = new Date();
+        const rawFacilityId = data["facilityId"];
+        const facilityId = typeof rawFacilityId === "string" ? rawFacilityId : "fac-1";
+        const row: FakeSession = {
+          id: typeof data["id"] === "string" ? data["id"] : randomUUID(),
+          userId: data["userId"] as string,
+          facilityId,
+          refreshTokenHash: data["refreshTokenHash"] as string,
+          rotatedFromId: (data["rotatedFromId"] as string | null | undefined) ?? null,
+          ipAddress: (data["ipAddress"] as string | null | undefined) ?? null,
+          userAgent: (data["userAgent"] as string | null | undefined) ?? null,
+          lastUsedAt: now,
+          createdAt: now,
+          expiresAt: data["expiresAt"] as Date,
+          absoluteExpiresAt: data["absoluteExpiresAt"] as Date,
+          revokedAt: null,
+          revokedReason: null,
+          facility: fakeFacility(facilityId),
+        };
+        state.sessions.push(row);
+        return Promise.resolve({ ...row });
+      },
+      update: ({ where, data }) => {
+        const row = state.sessions.find((s) => s.id === where.id);
+        if (!row) throw new Error("fake-db: session.update matched no row");
+        applyData(row, data);
+        return Promise.resolve({ ...row });
+      },
+      updateMany: ({ where, data }) => {
+        const matched = state.sessions.filter((s) => matchesWhere(s, where));
+        for (const row of matched) applyData(row, data);
+        return Promise.resolve({ count: matched.length });
+      },
+    },
+    userFacility: {
+      findMany: ({ where }) => Promise.resolve(state.memberships.filter((m) => m.userId === where.userId)),
+    },
+    auditLog: {
+      // `writeAudit` reads the facility's current tail to chain the next row.
+      findFirst: ({ where }) => {
+        const rows = state.audit.filter((a) => a.facilityId === where.facilityId);
+        if (rows.length === 0) return Promise.resolve(null);
+        const head = [...rows].sort((a, b) => Number(b.sequence - a.sequence))[0];
+        return Promise.resolve(head === undefined ? null : { sequence: head.sequence, hash: head.hash });
+      },
+      create: ({ data }) => {
+        const row = {
+          ...data,
+          id: typeof data["id"] === "string" ? data["id"] : randomUUID(),
+        } as unknown as FakeAuditRow;
+        state.audit.push(row);
+        return Promise.resolve(row);
+      },
+    },
+    patient: {
+      findFirst: ({ where, include }) => {
+        const row = state.patients.find((p) => matchesWhere(p, where));
+        if (row === undefined) return Promise.resolve(null);
+        return Promise.resolve(withAllergens(row, include));
+      },
+      findMany: ({ where = {}, orderBy, take, include }) => {
+        const filtered = state.patients.filter((p) => matchesWhere(p, where));
+        const ordered = sortRows(filtered, orderBy) as FakePatientRow[];
+        const page = take === undefined ? ordered : ordered.slice(0, take);
+        return Promise.resolve(page.map((p) => withAllergens(p, include)));
+      },
+    },
+    appointment: {
+      findFirst: ({ where, include }) => {
+        const row = state.appointments
+          .map((a) => withAppointmentRelations(a, include))
+          .find((a) => matchesWhere(a, where));
+        if (row === undefined) return Promise.resolve(null);
+        return Promise.resolve(row);
+      },
+      findMany: ({ where = {}, orderBy, take, include }) => {
+        // Relations are attached before matching so relation-filters and the
+        // keyset sort both see the complete row, as the real include would.
+        const withRelations = state.appointments.map((a) => withAppointmentRelations(a, include));
+        const filtered = withRelations.filter((a) => matchesWhere(a, where));
+        const ordered = sortRows(filtered, orderBy) as FakeAppointmentRowWithRelations[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+    },
+    encounter: {
+      findMany: ({ where = {}, orderBy, take, include }) => {
+        const withRelations = state.encounters.map((e) => withEncounterRelations(e, include));
+        const filtered = withRelations.filter((e) => matchesWhere(e, where));
+        const ordered = sortRows(filtered, orderBy) as FakeEncounterRowWithRelations[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+    },
+    clinic: {
+      findMany: ({ where = {}, orderBy }) => {
+        const filtered = state.clinics.filter((c) => matchesWhere(c, where));
+        return Promise.resolve(sortRows(filtered, orderBy) as FakeClinicRow[]);
+      },
+    },
+    resource: {
+      findMany: ({ where = {}, orderBy }) => {
+        const filtered = state.resources.filter((r) => matchesWhere(r, where));
+        return Promise.resolve(sortRows(filtered, orderBy) as FakeResourceRow[]);
+      },
+    },
+    referralCompany: {
+      findMany: ({ where = {}, orderBy }) => {
+        const filtered = state.referralCompanies.filter((rc) => matchesWhere(rc, where));
+        return Promise.resolve(sortRows(filtered, orderBy) as FakeReferralCompanyRow[]);
+      },
+    },
+    medicalHistoryEntry: {
+      findMany: ({ where = {}, orderBy }) => {
+        const withPatient = state.medicalHistory.map((m) => withMedicalHistoryPatient(m));
+        const filtered = withPatient.filter((m) => matchesWhere(m, where));
+        return Promise.resolve(sortRows(filtered, orderBy) as FakeMedicalHistoryRowWithPatient[]);
+      },
+    },
+    drugBatch: {
+      findMany: ({ where = {}, orderBy }) => {
+        const withDrug = state.drugBatches.map((b) => withDrugRelations(b));
+        const filtered = withDrug.filter((b) => matchesWhere(b, where));
+        return Promise.resolve(sortRows(filtered, orderBy) as FakeDrugBatchRowWithDrug[]);
+      },
+    },
+    drug: {
+      findMany: ({ where = {}, orderBy }) => {
+        const filtered = state.drugs.filter((d) => matchesWhere(d, where));
+        return Promise.resolve(sortRows(filtered, orderBy) as FakeDrugRow[]);
+      },
+    },
+    bed: {
+      findMany: ({ where = {}, orderBy }) => {
+        const filtered = state.beds.filter((b) => matchesWhere(b, where));
+        return Promise.resolve(sortRows(filtered, orderBy) as FakeBedRow[]);
+      },
+    },
+    ward: {
+      findMany: ({ where = {}, orderBy, include }) => {
+        // Relations (the ward's beds) are attached before matching, so a
+        // relation-filter and the nested `orderBy` both see the complete row.
+        const withRelations = state.wards.map((w) => withWardRelations(w, include));
+        const filtered = withRelations.filter((w) => matchesWhere(w, where));
+        return Promise.resolve(sortRows(filtered, orderBy) as FakeWardRowWithBeds[]);
+      },
+    },
+    admission: {
+      findMany: ({ where = {}, orderBy, take, include }) => {
+        const withRelations = state.admissions.map((a) => withAdmissionRelations(a, include));
+        const filtered = withRelations.filter((a) => matchesWhere(a, where));
+        const ordered = sortRows(filtered, orderBy) as FakeAdmissionRowWithRelations[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+      // The dashboard counts inbound admissions without loading the rows. Scalar
+      // filters only, so no relation attach is needed before matching.
+      count: ({ where = {} }) =>
+        Promise.resolve(state.admissions.filter((a) => matchesWhere(a, where)).length),
+    },
+    vitalReading: {
+      findMany: ({ where = {}, orderBy, take }) => {
+        // Patient attached before matching, so the `?patient=` relation filter
+        // runs as it would in SQL (same shape as the encounter delegate above).
+        const withRelations = state.vitalReadings.map((r) =>
+          withRequiredPatient(r, `vital reading ${r.id}`),
+        );
+        const filtered = withRelations.filter((r) => matchesWhere(r, where));
+        const ordered = sortRows(filtered, orderBy) as FakeVitalReadingRowWithPatient[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+    },
+    clinicalTask: {
+      findMany: ({ where = {}, orderBy, take }) => {
+        const withRelations = state.clinicalTasks.map((t) =>
+          withRequiredPatient(t, `clinical task ${t.id}`),
+        );
+        const filtered = withRelations.filter((t) => matchesWhere(t, where));
+        const ordered = sortRows(filtered, orderBy) as FakeClinicalTaskRowWithPatient[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+      count: ({ where = {} }) =>
+        Promise.resolve(state.clinicalTasks.filter((t) => matchesWhere(t, where)).length),
+    },
+    marEntry: {
+      findMany: ({ where = {}, orderBy, take }) => {
+        const withRelations = state.marEntries.map((m) =>
+          withRequiredPatient(m, `MAR entry ${m.id}`),
+        );
+        const filtered = withRelations.filter((m) => matchesWhere(m, where));
+        const ordered = sortRows(filtered, orderBy) as FakeMarEntryRowWithPatient[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+    },
+    fluidEntry: {
+      findMany: ({ where = {}, orderBy, take }) => {
+        const withRelations = state.fluidEntries.map((f) =>
+          withRequiredPatient(f, `fluid entry ${f.id}`),
+        );
+        const filtered = withRelations.filter((f) => matchesWhere(f, where));
+        const ordered = sortRows(filtered, orderBy) as FakeFluidEntryRowWithPatient[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+    },
+    specialEvent: {
+      findMany: ({ where = {}, orderBy, take }) => {
+        // Nullable patient: a ward-level event resolves to null and is simply
+        // filtered out by a relation condition, as SQL would filter it.
+        const withRelations = state.specialEvents.map((e) => withSpecialEventPatient(e));
+        const filtered = withRelations.filter((e) => matchesWhere(e, where));
+        const ordered = sortRows(filtered, orderBy) as FakeSpecialEventRowWithPatient[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+    },
+    labRequest: {
+      findMany: ({ where = {}, orderBy, take, include }) => {
+        // Patient + results attached before matching, so relation filters and
+        // the nested sub-query both see the complete row, as SQL would.
+        const withRelations = state.labRequests.map((r) => withLabRequestRelations(r, include));
+        const filtered = withRelations.filter((r) => matchesWhere(r, where));
+        const ordered = sortRows(filtered, orderBy) as FakeLabRequestRowWithRelations[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+      count: ({ where = {} }) =>
+        Promise.resolve(state.labRequests.filter((r) => matchesWhere(r, where)).length),
+    },
+    imagingRequest: {
+      findMany: ({ where = {}, orderBy, take, include }) => {
+        // Patient + attachments attached before matching, same shape as above.
+        const withRelations = state.imagingRequests.map((r) => withImagingRequestRelations(r, include));
+        const filtered = withRelations.filter((r) => matchesWhere(r, where));
+        const ordered = sortRows(filtered, orderBy) as FakeImagingRequestRowWithRelations[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+      count: ({ where = {} }) =>
+        Promise.resolve(state.imagingRequests.filter((r) => matchesWhere(r, where)).length),
+    },
+    prescription: {
+      findMany: ({ where = {}, orderBy, take, include }) => {
+        // Patient + lines attached before matching, same shape as above.
+        const withRelations = state.prescriptions.map((r) => withPrescriptionRelations(r, include));
+        const filtered = withRelations.filter((r) => matchesWhere(r, where));
+        const ordered = sortRows(filtered, orderBy) as FakePrescriptionRowWithRelations[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+      count: ({ where = {} }) =>
+        Promise.resolve(state.prescriptions.filter((r) => matchesWhere(r, where)).length),
+    },
+    procedureRequest: {
+      findMany: ({ where = {}, orderBy, take, include }) => {
+        // Patient + five child lists attached before matching, same shape.
+        const withRelations = state.procedureRequests.map((r) => withProcedureRequestRelations(r, include));
+        const filtered = withRelations.filter((r) => matchesWhere(r, where));
+        const ordered = sortRows(filtered, orderBy) as FakeProcedureRequestRowWithRelations[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+      count: ({ where = {} }) =>
+        Promise.resolve(state.procedureRequests.filter((r) => matchesWhere(r, where)).length),
+    },
+    consumableRequest: {
+      findMany: ({ where = {}, orderBy, take, include }) => {
+        // Patient attached before matching, same shape as above.
+        const withRelations = state.consumableRequests.map((r) => withConsumableRequestRelations(r, include));
+        const filtered = withRelations.filter((r) => matchesWhere(r, where));
+        const ordered = sortRows(filtered, orderBy) as FakeConsumableRequestRowWithRelations[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+    },
+    billLine: {
+      findMany: ({ where = {}, orderBy, take }) => {
+        // Patient attached before matching, so the `?patient=` relation filter
+        // and the `voidedAt: null` predicate run as they do in SQL.
+        const withRelations = state.billLines.map((r) => withBillLinePatient(r));
+        const filtered = withRelations.filter((r) => matchesWhere(r, where));
+        const ordered = sortRows(filtered, orderBy) as FakeBillLineRowWithPatient[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+    },
+    invoice: {
+      findMany: ({ where = {}, orderBy, take }) => {
+        const withRelations = state.invoices.map((r) => withInvoicePatient(r));
+        const filtered = withRelations.filter((r) => matchesWhere(r, where));
+        const ordered = sortRows(filtered, orderBy) as FakeInvoiceRowWithPatient[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+    },
+    claim: {
+      findMany: ({ where = {}, orderBy, take }) => {
+        const withRelations = state.claims.map((r) => withClaimPatient(r));
+        const filtered = withRelations.filter((r) => matchesWhere(r, where));
+        const ordered = sortRows(filtered, orderBy) as FakeClaimRowWithPatient[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+      count: ({ where = {} }) =>
+        Promise.resolve(state.claims.filter((r) => matchesWhere(r, where)).length),
+    },
+    physiotherapySession: {
+      findMany: ({ where = {}, orderBy, take }) => {
+        // Patient attached before matching, so the `?patient=` relation filter
+        // runs as it would in SQL.
+        const withRelations = state.physiotherapySessions.map((r) =>
+          withPhysiotherapySessionPatient(r),
+        );
+        const filtered = withRelations.filter((r) => matchesWhere(r, where));
+        const ordered = sortRows(filtered, orderBy) as FakePhysiotherapySessionRowWithPatient[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+    },
+    antenatalEnrollment: {
+      findMany: ({ where = {}, orderBy, take }) => {
+        const withRelations = state.antenatalEnrollments.map((r) =>
+          withAntenatalEnrollmentPatient(r),
+        );
+        const filtered = withRelations.filter((r) => matchesWhere(r, where));
+        const ordered = sortRows(filtered, orderBy) as FakeAntenatalEnrollmentRowWithPatient[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+    },
+    medicalReport: {
+      findMany: ({ where = {}, orderBy, take, include }) => {
+        // Patient + notes + company attached before matching, so relation
+        // filters and the nested `notes` sub-query both see the complete row.
+        const withRelations = state.medicalReports.map((r) => withMedicalReportRelations(r, include));
+        const filtered = withRelations.filter((r) => matchesWhere(r, where));
+        const ordered = sortRows(filtered, orderBy) as FakeMedicalReportRowWithRelations[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+    },
+    referral: {
+      findMany: ({ where = {}, orderBy, take }) => {
+        const withRelations = state.referrals.map((r) => withReferralCompanyRelation(r));
+        const filtered = withRelations.filter((r) => matchesWhere(r, where));
+        const ordered = sortRows(filtered, orderBy) as FakeReferralRowWithCompany[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+    },
+    $transaction: (arg: unknown) => {
+      if (typeof arg === "function") return (arg as (tx: FakeDb["client"]) => Promise<unknown>)(client);
+      throw new Error("fake-db: only interactive $transaction is implemented");
+    },
+    $queryRaw: () => Promise.resolve([]),
+    $executeRaw: () => Promise.resolve([]),
+    // `withTenantTransaction` opens with `SET LOCAL ROLE` + `set_config`, both
+    // through the raw API. The fake never runs SQL, but the methods have to
+    // EXIST: a missing one throws inside every tenant transaction and turns a
+    // green router into a 500.
+    $queryRawUnsafe: () => Promise.resolve([]),
+    $executeRawUnsafe: () => Promise.resolve(0),
+  };
+
+  return {
+    client,
+    state,
+    reset(seed: FakeSeed = {}): void {
+      state.users.length = 0;
+      state.sessions.length = 0;
+      state.memberships.length = 0;
+      state.audit.length = 0;
+      state.patients.length = 0;
+      state.allergens.length = 0;
+      state.clinics.length = 0;
+      state.resources.length = 0;
+      state.referralCompanies.length = 0;
+      state.appointments.length = 0;
+      state.drugs.length = 0;
+      state.drugBatches.length = 0;
+      state.medicalHistory.length = 0;
+      state.wards.length = 0;
+      state.beds.length = 0;
+      state.admissions.length = 0;
+      state.encounters.length = 0;
+      state.vitalReadings.length = 0;
+      state.clinicalTasks.length = 0;
+      state.marEntries.length = 0;
+      state.fluidEntries.length = 0;
+      state.specialEvents.length = 0;
+      state.labRequests.length = 0;
+      state.labResults.length = 0;
+      state.imagingRequests.length = 0;
+      state.attachments.length = 0;
+      state.prescriptions.length = 0;
+      state.prescriptionLines.length = 0;
+      state.procedureRequests.length = 0;
+      state.procedureResources.length = 0;
+      state.procedureConsumables.length = 0;
+      state.procedureMedications.length = 0;
+      state.procedureNotes.length = 0;
+      state.consumableRequests.length = 0;
+      state.billLines.length = 0;
+      state.invoices.length = 0;
+      state.claims.length = 0;
+      state.physiotherapySessions.length = 0;
+      state.antenatalEnrollments.length = 0;
+      state.medicalReports.length = 0;
+      state.medicalReportNotes.length = 0;
+      state.referrals.length = 0;
+      state.users.push(...(seed.users ?? []));
+      state.sessions.push(...(seed.sessions ?? []));
+      state.memberships.push(...(seed.memberships ?? []));
+      state.patients.push(...(seed.patients ?? []));
+      state.allergens.push(...(seed.allergens ?? []));
+      state.clinics.push(...(seed.clinics ?? []));
+      state.resources.push(...(seed.resources ?? []));
+      state.referralCompanies.push(...(seed.referralCompanies ?? []));
+      state.appointments.push(...(seed.appointments ?? []));
+      state.drugs.push(...(seed.drugs ?? []));
+      state.drugBatches.push(...(seed.drugBatches ?? []));
+      state.medicalHistory.push(...(seed.medicalHistory ?? []));
+      state.wards.push(...(seed.wards ?? []));
+      state.beds.push(...(seed.beds ?? []));
+      state.admissions.push(...(seed.admissions ?? []));
+      state.encounters.push(...(seed.encounters ?? []));
+      state.vitalReadings.push(...(seed.vitalReadings ?? []));
+      state.clinicalTasks.push(...(seed.clinicalTasks ?? []));
+      state.marEntries.push(...(seed.marEntries ?? []));
+      state.fluidEntries.push(...(seed.fluidEntries ?? []));
+      state.specialEvents.push(...(seed.specialEvents ?? []));
+      state.labRequests.push(...(seed.labRequests ?? []));
+      state.labResults.push(...(seed.labResults ?? []));
+      state.imagingRequests.push(...(seed.imagingRequests ?? []));
+      state.attachments.push(...(seed.attachments ?? []));
+      state.prescriptions.push(...(seed.prescriptions ?? []));
+      state.prescriptionLines.push(...(seed.prescriptionLines ?? []));
+      state.procedureRequests.push(...(seed.procedureRequests ?? []));
+      state.procedureResources.push(...(seed.procedureResources ?? []));
+      state.procedureConsumables.push(...(seed.procedureConsumables ?? []));
+      state.procedureMedications.push(...(seed.procedureMedications ?? []));
+      state.procedureNotes.push(...(seed.procedureNotes ?? []));
+      state.consumableRequests.push(...(seed.consumableRequests ?? []));
+      state.billLines.push(...(seed.billLines ?? []));
+      state.invoices.push(...(seed.invoices ?? []));
+      state.claims.push(...(seed.claims ?? []));
+      state.physiotherapySessions.push(...(seed.physiotherapySessions ?? []));
+      state.antenatalEnrollments.push(...(seed.antenatalEnrollments ?? []));
+      state.medicalReports.push(...(seed.medicalReports ?? []));
+      state.medicalReportNotes.push(...(seed.medicalReportNotes ?? []));
+      state.referrals.push(...(seed.referrals ?? []));
+    },
+  };
+}
+
+/** One database per test file: vitest isolates modules per file. */
+export const db = createFakeDb();

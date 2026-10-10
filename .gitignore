@@ -1,0 +1,25 @@
+# ── Node ───────────────────────────────────────────────────────────────────────
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# ── Secrets (§5.1 — .env is never committed) ──────────────────────────────────
+.env
+.env.*
+!.env.example
+
+# ── Runtime data ───────────────────────────────────────────────────────────────
+storage/
+logs/
+*.log
+backups/
+
+# ── Editors / OS ──────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Note: .dockerignore is deliberately absent (ADR-015 — no containers).

@@ -1,0 +1,138 @@
+/**
+ * Pharmacy — wire schemas.
+ *
+ * §1.2's pharmacy read surface (`GET /prescriptions`, `?patient=`) declares the
+ * pharmacy block of `hms-frontend/lib/types.ts` (`Prescription`,
+ * `PrescriptionLine`) mapped onto `prescriptions` + `prescription_lines`.
+ * Deliberate divergences, recorded in `BUILD_STATUS.md`:
+ *
+ *   - **Wire `id` is the `prescriptionId` business id** (`RX/YY/MM/NNNN`, the
+ *     §1.6 series), not the row UUID.
+ *   - **A prescription line's `id` is the row UUID.** Unlike the parent, the
+ *     `prescription_lines` table has no business-id column; the mock's
+ *     `RX/16/05/0401-1` label has nothing to map from, so the row UUID is used
+ *     — the same rule as `Bed.id` and the nursing rows.
+ *   - Every optional (`?:`) contract field — `formulary`, `dose`, `note`,
+ *     `allergyAlert`, `substitution`, `dispensedAt`, `cost`, `outstandingBill`
+ *     — is omitted when absent, never sent as `null`.
+ *
+ * ## The `/drugs` surface
+ *
+ * §1.2's table gives `drugBatches` → `GET /drugs/batches` and nothing else
+ * under `/drugs`; the `directory` module already owns that route. The task's
+ * scope asks the pharmacy module to register the remaining `/drugs/*` read
+ * surface, so this module adds `GET /drugs` — the **active drug catalogue**
+ * (the formulary a prescription is written from). It has no counterpart in
+ * `lib/types.ts` or `lib/mock-data.ts`, so its shape is grounded directly in
+ * the `Drug` model's columns and the divergence is recorded in
+ * `BUILD_STATUS.md`. There is no `?state=` on either path: the pharmacy page
+ * filters its tabs client-side against the full list.
+ */
+import { z } from "zod";
+
+import { patientEmrIdSchema } from "../patients/schemas.js";
+
+/**
+ * The list query: optional `?patient=`, nothing else. `.strip()` keeps the
+ * wire tolerant of unknown query parameters — a browser link or a future
+ * frontend version may send a key this server does not know yet, and
+ * rejecting the request for it would turn a harmless addition into an outage.
+ */
+export const prescriptionsQuerySchema = z
+  .object({
+    patient: z.union([patientEmrIdSchema, z.uuid()]).optional(),
+  })
+  .strip();
+
+export type PrescriptionsQuery = z.infer<typeof prescriptionsQuerySchema>;
+
+/* ------------------------------------------------------------- wire shapes */
+
+/**
+ * The contract's `PrescriptionState` union, verbatim. Matches
+ * `PRESCRIPTION_STATES` in `shared/status-registry.ts` exactly.
+ */
+export type PrescriptionStateWire =
+  | "Open"
+  | "Filled"
+  | "Completed"
+  | "Substituted"
+  | "Cancelled";
+
+/** The contract's `writtenVia` union, verbatim. Matches `PRESCRIPTION_WRITTEN_VIA`. */
+export type PrescriptionWrittenViaWire =
+  | "Encounter Chart/SOAP"
+  | "Patient regimen tab"
+  | "Pharmacy module";
+
+/** The contract's `origin` union, verbatim. Matches `PRESCRIPTION_ORIGINS`. */
+export type PrescriptionOriginWire = "Internal" | "External";
+
+export interface PrescriptionLineWire {
+  /** The row UUID — `prescription_lines` has no business id (see header). */
+  id: string;
+  /** WHO Essential Drug List generic, preloaded. */
+  generic: string;
+  brand: string;
+  strength: string;
+  /** e.g. `"8 hourly"`. */
+  frequency: string;
+  dose?: string;
+  durationDays: number;
+  refillable: boolean;
+  note?: string;
+}
+
+/** The contract's inline substitution bundle — all four members required. */
+export interface PrescriptionSubstitutionWire {
+  from: string;
+  to: string;
+  reason: string;
+  at: string;
+}
+
+export interface PrescriptionWire {
+  /** The `RX/YY/MM/NNNN` business id, not the row UUID. */
+  id: string;
+  patientEmrId: string;
+  patientName: string;
+  /** Mandatory (Pharmacy, p3). */
+  businessUnit: string;
+  /** Drug formulary — generics and brands covered by a health plan. */
+  formulary?: string;
+  writtenAt: string;
+  writtenVia: PrescriptionWrittenViaWire;
+  state: PrescriptionStateWire;
+  lines: PrescriptionLineWire[];
+  /** Internal by default, external when it came from another facility. */
+  origin: PrescriptionOriginWire;
+  /** Allergy alert surfaced when the drug was prescribed (Pharmacy, p7). */
+  allergyAlert?: string;
+  substitution?: PrescriptionSubstitutionWire;
+  dispensedAt?: string;
+  /** Costed automatically once filled. */
+  cost?: number;
+  outstandingBill?: number;
+}
+
+/**
+ * The active drug catalogue (`GET /drugs`), grounded in the `Drug` model's
+ * columns. No frontend type exists, so every field is a real column and
+ * `unitPrice` is a `Decimal(18,2)` serialised as a display number. The
+ * inactive rows are filtered out, so `active` is not on the wire.
+ */
+export interface DrugWire {
+  /** The row UUID — `drugs` has no business-id column. */
+  id: string;
+  /** WHO Essential Drug List generic. */
+  generic: string;
+  brand: string;
+  strength: string;
+  form?: string;
+  formulary?: string;
+  unit: string;
+  packSize: number;
+  unitPrice: number;
+  requiresColdChain: boolean;
+  controlled: boolean;
+}

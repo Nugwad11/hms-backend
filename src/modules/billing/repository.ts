@@ -1,0 +1,126 @@
+/**
+ * Billing — repository.
+ *
+ * The service layer owns the transaction (`withReadTransaction`); this file
+ * owns the query shapes. Three reads serve §1.2's billing surface:
+ *
+ *   - `findBillLines` — newest-charge-first (`orderedAt DESC, id DESC`), the
+ *     codebase-wide clinical-list convention. The billing page renders the mock
+ *     array as-is (it does not sort), so no page order exists to reproduce; the
+ *     divergence is recorded in `BUILD_STATUS.md`. `id DESC` breaks same-instant
+ *     ties so two charges raised together stay deterministic.
+ *   - `findInvoices` — newest-invoice-first (`issuedAt DESC, id DESC`).
+ *   - `findClaims` — newest-claim-first (`raisedAt DESC, id DESC`).
+ *
+ * Every read carries `facilityId` explicitly and embeds `patient` in one
+ * `include` (§1.2's `patientEmrId` / `patientName` embed), so a list never
+ * N+1s. No `select`: the fake resolves includes structurally, and these rows are
+ * read once per request into a shaped interface anyway.
+ *
+ * `bill_lines` has no business-id column and §1.6 lists no invoice series, so no
+ * read here fabricates one; `claims` is the one model with a real business id
+ * (`claimId`), and it ships as the wire `id`.
+ */
+import type { Prisma } from "@prisma/client";
+import type { Tx } from "../../platform/db/prisma.js";
+
+/** A `Decimal(18,2)` facade; the fake-db stores plain numbers. */
+export interface DecimalLike {
+  toNumber(): number;
+}
+
+export type MoneyValue = DecimalLike | number;
+
+/** The patient fields every billing list embeds (`emrId` + display name). */
+interface EmbeddedPatient {
+  emrId: string;
+  firstName: string;
+  lastName: string;
+}
+
+/* ------------------------------------------------------------- row shapes */
+
+/** A `bill_lines` row as the wire reads it, patient embedded. */
+export interface BillLineRow {
+  /** The row UUID — the wire's `id`, since there is no business id. */
+  id: string;
+  description: string;
+  category: string;
+  serviceCentre: string;
+  amount: MoneyValue;
+  orderedAt: Date;
+  billed: boolean;
+  patient: EmbeddedPatient;
+}
+
+/** An `invoices` row as the wire reads it, patient embedded. */
+export interface InvoiceRow {
+  /** The row UUID — the wire's `id` is `invoiceNumber`, not this. */
+  id: string;
+  invoiceNumber: string;
+  billingProfile: string;
+  insurerName: string | null;
+  policyNumber: string | null;
+  paCode: string | null;
+  subtotal: MoneyValue;
+  discount: MoneyValue;
+  vat: MoneyValue;
+  total: MoneyValue;
+  amountPaid: MoneyValue;
+  balance: MoneyValue;
+  issuedAt: Date;
+  voidedAt: Date | null;
+  voidReason: string | null;
+  patient: EmbeddedPatient;
+}
+
+/** A `claims` row as the wire reads it, patient embedded. */
+export interface ClaimRow {
+  /** The row UUID — the wire's `id` is `claimId`, not this. */
+  id: string;
+  claimId: string;
+  insurerName: string;
+  amount: MoneyValue;
+  state: string;
+  lineCount: number;
+  raisedAt: Date;
+  paidAt: Date | null;
+  paCode: string | null;
+  patient: EmbeddedPatient;
+}
+
+const embeddedPatient = { select: { emrId: true, firstName: true, lastName: true } } as const;
+
+const billLineInclude = { patient: embeddedPatient } satisfies Prisma.BillLineInclude;
+const invoiceInclude = { patient: embeddedPatient } satisfies Prisma.InvoiceInclude;
+const claimInclude = { patient: embeddedPatient } satisfies Prisma.ClaimInclude;
+
+/**
+ * The charge queues newest-first. `id DESC` breaks `orderedAt` ties so two
+ * charges raised in the same instant still have a deterministic order.
+ */
+export function findBillLines(tx: Tx, where: Prisma.BillLineWhereInput): Promise<BillLineRow[]> {
+  return tx.billLine.findMany({
+    where,
+    orderBy: [{ orderedAt: "desc" }, { id: "desc" }],
+    include: billLineInclude,
+  });
+}
+
+/** The invoice ledger newest-first, `id DESC` breaking `issuedAt` ties. */
+export function findInvoices(tx: Tx, where: Prisma.InvoiceWhereInput): Promise<InvoiceRow[]> {
+  return tx.invoice.findMany({
+    where,
+    orderBy: [{ issuedAt: "desc" }, { id: "desc" }],
+    include: invoiceInclude,
+  });
+}
+
+/** The claim ledger newest-first, `id DESC` breaking `raisedAt` ties. */
+export function findClaims(tx: Tx, where: Prisma.ClaimWhereInput): Promise<ClaimRow[]> {
+  return tx.claim.findMany({
+    where,
+    orderBy: [{ raisedAt: "desc" }, { id: "desc" }],
+    include: claimInclude,
+  });
+}

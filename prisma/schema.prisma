@@ -1,0 +1,2451 @@
+// ───────────────────────────────────────────────────────────────────────────
+//  MERIDIAN HMS — Prisma schema
+//
+//  Read guide.md before editing. In particular:
+//
+//  • ADR-002  Every tenant-scoped table carries `facilityId UUID NOT NULL`,
+//             and `facilityId` is the LEADING column of every index.
+//  • ADR-003  Domain statuses are `String` + a PostgreSQL CHECK constraint.
+//             A Prisma `enum` is used ONLY where every value is a single
+//             identifier token. The values below are the identity/account
+//             value sets, which qualify.
+//  • ADR-004  Primary keys are UUIDv7 (app-generated). Human-facing business
+//             IDs are separate columns, unique per facility.
+//  • ADR-014  Clinical reference data is effective-dated, never overwritten.
+//
+//  CHECK constraints, RLS policies, triggers and partial indexes live in
+//  hand-written SQL migrations — Prisma Migrate cannot express them.
+// ═══════════════════════════════════════════════════════════════════════════
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions", "fullTextSearchPostgres"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  directUrl  = env("DIRECT_DATABASE_URL")
+  extensions = [pg_trgm, citext]
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Identity & tenancy  (admin module, §9.1)
+// ───────────────────────────────────────────────────────────────────────────
+
+/// The tenant. Everything clinical hangs off this.
+model Facility {
+  id          String   @id @db.Uuid
+  /// URL-safe public handle, e.g. "meridian-general".
+  slug        String   @unique
+  name        String
+  address     String?
+  city        String?
+  state       String?
+  country     String   @default("NG")
+  phone       String?
+  email       String?
+  timezone    String   @default("Africa/Lagos")
+  currency    String   @default("NGN")
+  /// Invoice/PA numbering prefix, e.g. "ZH" → PA/ZH/884102.
+  insurerCode String?
+  logoUrl     String?
+  active      Boolean  @default(true)
+  settings    Json     @default("{}")
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(6)
+
+  // `User` is deliberately absent: a person may work at several facilities, so
+  // the join lives on `UserFacility` and is reachable as `userFacilities`.
+  userFacilities UserFacility[]
+  sessions       Session[]
+  roles          Role[]
+  idCounters     IdCounter[]
+  auditLogs      AuditLog[]
+  outboxEvents   OutboxEvent[]
+  notifications  Notification[]
+
+  // Reference data.
+  clinics           Clinic[]
+  resources         Resource[]
+  wards             Ward[]
+  beds              Bed[]
+  labCatalog        LabTest[]
+  labPanels         LabPanel[]
+  imagingCatalog    ImagingInvestigation[]
+  drugCatalog       Drug[]
+  drugBatches       DrugBatch[]
+  procedureCatalog  ProcedureType[]
+  referralCompanies ReferralCompany[]
+  drugStockMoves    DrugStockMove[]
+
+  // Transactional data. Every child row is reachable from the tenant root, so
+  // deleting a facility (offboarding, GDPR erasure) cascades in one statement.
+  patients                Patient[]
+  appointments            Appointment[]
+  encounters              Encounter[]
+  admissions              Admission[]
+  labRequests             LabRequest[]
+  imagingRequests         ImagingRequest[]
+  prescriptions           Prescription[]
+  procedureRequests       ProcedureRequest[]
+  consumableRequests      ConsumableRequest[]
+  billLines               BillLine[]
+  invoices                Invoice[]
+  payments                Payment[]
+  claims                  Claim[]
+  writeOffs               WriteOff[]
+  vitalReadings           VitalReading[]
+  clinicalTasks           ClinicalTask[]
+  marEntries              MarEntry[]
+  fluidEntries            FluidEntry[]
+  specialEvents           SpecialEvent[]
+  physioSessions          PhysiotherapySession[]
+  antenatalEnrollments    AntenatalEnrollment[]
+  fetalMonitoringRecords  FetalMonitoringRecord[]
+  medicalReports          MedicalReport[]
+  referrals               Referral[]
+  referralImportBatches   ReferralImportBatch[]
+  externalReferralImports ExternalReferralImport[]
+  consents                PatientConsent[]
+  attachments             Attachment[]
+
+  @@map("facilities")
+}
+
+/// A staff identity. Global, not tenant-scoped: one person may work at more
+/// than one facility, which is exactly what `UserFacility` expresses.
+model User {
+  id                 String     @id @db.Uuid
+  email              String     @unique
+  /// Argon2id hash. Never selected into a response DTO.
+  passwordHash       String
+  firstName          String
+  lastName           String
+  phone              String?
+  status             UserStatus @default(Pending)
+  /// Last successful MFA challenge, for reuse-window protection.
+  mfaEnabled         Boolean    @default(false)
+  mfaSecretEnc       String?
+  emailVerifiedAt    DateTime?  @db.Timestamptz(6)
+  /// Forces a password change at next login (admin-provisioned accounts).
+  mustChangePassword Boolean    @default(false)
+  passwordChangedAt  DateTime?  @db.Timestamptz(6)
+  /// Argon2 hashes of the last N passwords, for reuse prevention.
+  passwordHistory    String[]   @default([])
+  failedLoginCount   Int        @default(0)
+  lockedUntil        DateTime?  @db.Timestamptz(6)
+  lastLoginAt        DateTime?  @db.Timestamptz(6)
+  /// Every password rotation older than this forces a change.
+  passwordExpiresAt  DateTime?  @db.Timestamptz(6)
+  /// Greeting shown to patients at booking ("Good morning, Mrs Adeyemi").
+  title              String?
+  speciality         String?
+  licenseNumber      String?
+  createdAt          DateTime   @default(now()) @db.Timestamptz(6)
+  updatedAt          DateTime   @updatedAt @db.Timestamptz(6)
+  deletedAt          DateTime?  @db.Timestamptz(6)
+
+  facilities              UserFacility[]
+  roleBindings            UserRole[]
+  sessions                Session[]
+  auditLogs               AuditLog[]
+  authoredEncounters      Encounter[]            @relation("EncounterClinician")
+  recordedVitals          VitalReading[]
+  completedTasks          ClinicalTask[]         @relation("TaskCompletedBy")
+  marEntries              MarEntry[]             @relation("MarAdministeredBy")
+  fluidEntries            FluidEntry[]
+  labRequests             LabRequest[]           @relation("LabOrderedBy")
+  labResults              LabResult[]
+  imagingRequests         ImagingRequest[]
+  prescriptions           Prescription[]
+  procedures              ProcedureRequest[]     @relation("ProcedureRequestedBy")
+  consumedRequests        ConsumableRequest[]
+  physiotherapySessions   PhysiotherapySession[]
+  medicalReports          MedicalReport[]
+  consents                PatientConsent[]
+  attachments             Attachment[]
+  appointments            Appointment[]
+  verificationTokens      VerificationToken[]
+  antenatalAsObstetrician AntenatalEnrollment[]
+  drugStockMoves          DrugStockMove[]
+  paymentsReceived        Payment[]
+
+  @@map("users")
+}
+
+model UserFacility {
+  id          String   @id @db.Uuid
+  userId      String   @db.Uuid
+  facilityId  String   @db.Uuid
+  /// Registration number as printed on the staff badge.
+  staffNumber String?
+  isDefault   Boolean  @default(false)
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(6)
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  facility Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, facilityId])
+  @@index([facilityId, active])
+  @@map("user_facilities")
+}
+
+/// Roles are DATA, not code (ADR-005) so a hospital can be granted custom ones.
+model Role {
+  id          String   @id @db.Uuid
+  facilityId  String?  @db.Uuid // null = a system template role available to all
+  /// Stable key used in seed data and code, e.g. "lab_technician".
+  key         String
+  name        String
+  description String?
+  /// True for the built-in bundles. Custom roles are never marked system.
+  isSystem    Boolean  @default(false)
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(6)
+
+  facility        Facility?        @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  users           UserRole[]
+  rolePermissions RolePermission[]
+
+  @@unique([facilityId, key])
+  @@index([facilityId])
+  @@map("roles")
+}
+
+/// `<module>:<action>` permission strings. Global vocabulary.
+model Permission {
+  id           String  @id @db.Uuid
+  key          String  @unique
+  module       String
+  action       String
+  description  String?
+  /// Privileged permissions trigger mandatory audit and stricter rotation.
+  isPrivileged Boolean @default(false)
+
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String @db.Uuid
+  permissionId String @db.Uuid
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@index([permissionId])
+  @@map("role_permissions")
+}
+
+model UserRole {
+  userId    String   @db.Uuid
+  roleId    String   @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+  @@index([roleId])
+  @@map("user_roles")
+}
+
+/// Refresh-token session. Rotating: a refresh always issues a new row and
+/// revokes its predecessor, so a stolen token is single-use.
+model Session {
+  id                String    @id @db.Uuid
+  userId            String    @db.Uuid
+  facilityId        String    @db.Uuid
+  refreshTokenHash  String    @unique
+  /// Chains to the row this one replaced, for theft detection.
+  rotatedFromId     String?   @db.Uuid
+  ipAddress         String?
+  userAgent         String?
+  /// Bumped on every use; idle timeout is measured from this.
+  lastUsedAt        DateTime  @default(now()) @db.Timestamptz(6)
+  expiresAt         DateTime  @db.Timestamptz(6)
+  /// Hard ceiling independent of activity.
+  absoluteExpiresAt DateTime  @db.Timestamptz(6)
+  revokedAt         DateTime? @db.Timestamptz(6)
+  revokedReason     String?
+  createdAt         DateTime  @default(now()) @db.Timestamptz(6)
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  facility Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([facilityId, revokedAt])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+/// Single-use token rows: password reset, email verification, invitation.
+model VerificationToken {
+  id         String       @id @db.Uuid
+  userId     String       @db.Uuid
+  purpose    TokenPurpose
+  tokenHash  String       @unique
+  expiresAt  DateTime     @db.Timestamptz(6)
+  consumedAt DateTime?    @db.Timestamptz(6)
+  metadata   Json         @default("{}")
+  createdAt  DateTime     @default(now()) @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose])
+  @@index([expiresAt])
+  @@map("verification_tokens")
+}
+
+/// ADR-004 — atomic per-facility counter per identifier series.
+/// Allocation happens in the same transaction as the insert, so two concurrent
+/// registrations can never be handed the same `EMR/16/05/0001`.
+model IdCounter {
+  id         String   @id @db.Uuid
+  facilityId String   @db.Uuid
+  /// `ID_SERIES` key, e.g. "patient".
+  series     String
+  /// "year" | "month" | "day" | "none" — the reset period.
+  period     String
+  /// "2016-05" for a monthly series, "2016-05-04" for a daily one.
+  periodKey  String
+  /// Last value handed out.
+  current    Int      @default(0)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(6)
+
+  facility Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+
+  @@unique([facilityId, series, period, periodKey])
+  @@index([facilityId, series])
+  @@map("id_counters")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Audit & integration  (ADR-007, ADR-012)
+// ───────────────────────────────────────────────────────────────────────────
+
+/// Append-only, hash-chained per facility. UPDATE and DELETE are denied by a
+/// trigger; the nightly chain-verifier job alerts on any break.
+model AuditLog {
+  id                String   @id @db.Uuid
+  facilityId        String   @db.Uuid
+  /// Monotonic per facility. Gives a stable replay order.
+  sequence          BigInt
+  actorId           String?  @db.Uuid
+  actorEmail        String?
+  /// "patient.create", "billing.write_off", "auth.login", …
+  action            String
+  /// "patients", "lab_requests", …
+  entityType        String
+  entityId          String?
+  businessId        String?
+  /// Request correlation ID, shared with the response `x-request-id` header.
+  requestId         String?
+  method            String?
+  path              String?
+  ipAddress         String?
+  userAgent         String?
+  before            Json?
+  after             Json?
+  /// Computed field-level diff, so a reviewer need not diff two JSON blobs.
+  diff              Json?
+  /// Break-glass access is always recorded with a reason and always notified.
+  emergencyOverride Boolean  @default(false)
+  overrideReason    String?
+  /// SHA-256 over (facilityId, sequence, prevHash, action, before, after, at).
+  hash              String
+  prevHash          String?
+  createdAt         DateTime @default(now()) @db.Timestamptz(6)
+
+  facility Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  actor    User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@unique([facilityId, sequence])
+  @@index([facilityId, createdAt])
+  @@index([facilityId, entityType, entityId])
+  @@index([actorId, createdAt])
+  @@map("audit_logs")
+}
+
+/// Transactional outbox (ADR-012). Module A writes a row in its transaction; a
+/// worker claims it and invokes Module B's public interface, idempotently.
+model OutboxEvent {
+  id            String    @id @db.Uuid
+  facilityId    String    @db.Uuid
+  /// e.g. "lab.result_approved".
+  eventType     String
+  /// Idempotency key for the handler. Replayed events are no-ops.
+  eventId       String    @default(uuid())
+  aggregateType String
+  aggregateId   String
+  payload       Json
+  /// Set when enqueued, so the handler can attribute its audit rows.
+  actorId       String?   @db.Uuid
+  occurredAt    DateTime  @default(now()) @db.Timestamptz(6)
+  availableAt   DateTime  @default(now()) @db.Timestamptz(6)
+  processedAt   DateTime? @db.Timestamptz(6)
+  attempts      Int       @default(0)
+  lastError     String?
+
+  facility Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+
+  @@unique([eventType, eventId])
+  @@index([processedAt, availableAt])
+  @@index([facilityId, occurredAt])
+  @@map("outbox_events")
+}
+
+/// Client-supplied idempotency key for unsafe requests, so a retried POST
+/// does not create a duplicate order.
+model IdempotencyKey {
+  id             String    @id @db.Uuid
+  facilityId     String    @db.Uuid
+  userId         String?   @db.Uuid
+  key            String
+  method         String
+  path           String
+  /// Hash of the request body; a mismatch on replay is a 409.
+  requestHash    String
+  responseStatus Int?
+  responseBody   Json?
+  lockedAt       DateTime  @default(now()) @db.Timestamptz(6)
+  completedAt    DateTime? @db.Timestamptz(6)
+  expiresAt      DateTime  @db.Timestamptz(6)
+
+  @@unique([facilityId, key])
+  @@index([expiresAt])
+  @@map("idempotency_keys")
+}
+
+/// In-app notification. The topbar alert feed reads these.
+model Notification {
+  id         String    @id @db.Uuid
+  facilityId String    @db.Uuid
+  userId     String    @db.Uuid
+  category   String
+  /// No closed vocabulary is documented for this yet, so it is deliberately
+  /// left unconstrained and unset rather than given a fabricated set (§0.2).
+  /// See BUILD_STATUS.md "Unguarded columns".
+  severity   String?
+  title      String
+  body       String?
+  href       String?
+  /// Set by the handler that produced it, for idempotent re-delivery.
+  eventId    String?
+  readAt     DateTime? @db.Timestamptz(6)
+  createdAt  DateTime  @default(now()) @db.Timestamptz(6)
+
+  facility Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, eventId])
+  @@index([userId, readAt, createdAt])
+  @@map("notifications")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Patients  (FInd And Create Module.pdf)
+// ───────────────────────────────────────────────────────────────────────────
+
+model Patient {
+  id                 String    @id @db.Uuid
+  facilityId         String    @db.Uuid
+  /// `EMR/16/05/0001` — unique per facility, not globally.
+  emrId              String
+  firstName          String
+  lastName           String
+  /// Third name, where the local naming convention uses one.
+  middleName         String?
+  dateOfBirth        DateTime  @db.Date
+  /// "Male" | "Female" — CHECK constrained, not a Prisma enum (ADR-003).
+  sex                String
+  phone              String?
+  email              String?
+  /// Salted digest of the normalised phone, so exact lookup works without
+  /// keeping the plaintext indexed.
+  phoneHash          String?
+  emailHash          String?
+  address            String?
+  city               String?
+  state              String?
+  country            String    @default("NG")
+  bloodGroup         String?
+  /// "Private" | "Insurance"
+  billingProfile     String    @default("Private")
+  insurerName        String?
+  insurerCode        String?
+  policyNumber       String?
+  policyExpiryDate   DateTime? @db.Date
+  outstandingBalance Decimal   @default(0) @db.Decimal(18, 2)
+  creditLimit        Decimal   @default(0) @db.Decimal(18, 2)
+  /// Sum of ledger postings; a stored aggregate maintained by the billing module.
+  totalCharged       Decimal   @default(0) @db.Decimal(18, 2)
+  totalPaid          Decimal   @default(0) @db.Decimal(18, 2)
+  registeredAt       DateTime  @default(now()) @db.Timestamptz(6)
+  lastVisitAt        DateTime? @db.Timestamptz(6)
+  /// "EMR/16/05/0001" style value used on printed material.
+  /// Set once identity has been verified against a document.
+  identityVerified   Boolean   @default(false)
+  verifiedAt         DateTime? @db.Timestamptz(6)
+  /// Death is recorded, never a delete. Autopsy/notification fields per manual.
+  deceasedAt         DateTime? @db.Timestamptz(6)
+  notes              String?
+  createdAt          DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt          DateTime  @updatedAt @db.Timestamptz(6)
+  deletedAt          DateTime? @db.Timestamptz(6)
+
+  facility              Facility                 @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  allergens             Allergen[]
+  encounters            Encounter[]
+  appointments          Appointment[]
+  admissions            Admission[]
+  labRequests           LabRequest[]
+  imagingRequests       ImagingRequest[]
+  prescriptions         Prescription[]
+  procedures            ProcedureRequest[]
+  clinicalTasks         ClinicalTask[]
+  vitalReadings         VitalReading[]
+  marEntries            MarEntry[]
+  fluidEntries          FluidEntry[]
+  medicalHistory        MedicalHistoryEntry[]
+  specialEvents         SpecialEvent[]
+  documents             Attachment[]
+  claims                Claim[]
+  billLines             BillLine[]
+  consumableRequests    ConsumableRequest[]
+  physiotherapySessions PhysiotherapySession[]
+  antenatal             AntenatalEnrollment?
+  fetalMonitoringRecords FetalMonitoringRecord[]
+  medicalReports        MedicalReport[]
+  consents              PatientConsent[]
+  insurancePolicies     InsurancePolicy[]
+  externalImports       ExternalReferralImport[]
+  invoices              Invoice[]
+  writeOffs             WriteOff[]
+  referrals             Referral[]
+
+  @@unique([facilityId, emrId])
+  @@index([facilityId, lastName, firstName])
+  @@index([facilityId, phoneHash])
+  @@index([facilityId, emailHash])
+  @@index([facilityId, registeredAt])
+  @@index([facilityId, deletedAt])
+  @@map("patients")
+}
+
+/// ADR-014 — effective-dated. "current" is effectiveFrom <= now AND
+/// (effectiveTo IS NULL OR effectiveTo > now) AND retiredAt IS NULL.
+model Allergen {
+  id            String    @id @db.Uuid
+  facilityId    String    @db.Uuid
+  patientId     String    @db.Uuid
+  category      String
+  allergen      String
+  reaction      String?
+  severity      String    @default("Mild")
+  effectiveFrom DateTime  @default(now()) @db.Timestamptz(6)
+  effectiveTo   DateTime? @db.Timestamptz(6)
+  enteredAt     DateTime  @default(now()) @db.Timestamptz(6)
+  enteredById   String?   @db.Uuid
+  retiredAt     DateTime? @db.Timestamptz(6)
+  retiredById   String?   @db.Uuid
+  retireReason  String?
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@index([facilityId, patientId, effectiveFrom])
+  @@index([facilityId, allergen])
+  @@map("allergens")
+}
+
+model MedicalHistoryEntry {
+  id            String    @id @db.Uuid
+  facilityId    String    @db.Uuid
+  patientId     String    @db.Uuid
+  condition     String
+  /// Year or date the condition was first noted.
+  since         String
+  /// "Active" | "Chronic" | "Resolved"
+  status        String
+  notes         String?
+  effectiveFrom DateTime  @default(now()) @db.Timestamptz(6)
+  effectiveTo   DateTime? @db.Timestamptz(6)
+  recordedAt    DateTime  @default(now()) @db.Timestamptz(6)
+  enteredById   String?   @db.Uuid
+  retiredAt     DateTime? @db.Timestamptz(6)
+  retireReason  String?
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@index([facilityId, patientId, status])
+  @@index([facilityId, patientId, effectiveFrom])
+  @@map("medical_history_entries")
+}
+
+/// ADR-014 — an insurance policy has a term, and coverage at the time of
+/// service is what matters when a claim is settled.
+model InsurancePolicy {
+  id            String    @id @db.Uuid
+  facilityId    String    @db.Uuid
+  patientId     String    @db.Uuid
+  insurerName   String
+  insurerCode   String?
+  policyNumber  String
+  /// Pre-authorisation reference `PA/ZH/884102`.
+  paCode        String?
+  coverageLimit Decimal   @default(0) @db.Decimal(18, 2)
+  copayPercent  Decimal   @default(0) @db.Decimal(5, 2)
+  effectiveFrom DateTime  @db.Timestamptz(6)
+  effectiveTo   DateTime? @db.Timestamptz(6)
+  retiredAt     DateTime? @db.Timestamptz(6)
+  retireReason  String?
+  createdAt     DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt     DateTime  @updatedAt @db.Timestamptz(6)
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@unique([facilityId, policyNumber])
+  @@index([facilityId, patientId, effectiveFrom])
+  @@map("insurance_policies")
+}
+
+/// Patient Consent / Updating Patient's Medical Reocrds.pdf — a signed record
+/// of what the patient agreed to. Immutable once signed.
+model PatientConsent {
+  id                    String    @id @db.Uuid
+  facilityId            String    @db.Uuid
+  patientId             String    @db.Uuid
+  consentType           String
+  /// Free-text description of what was consented to, per the manual.
+  description           String
+  /// Attachment holding the wet signature, where one was captured.
+  signatureAttachmentId String?   @db.Uuid
+  witnessName           String?
+  witnessStaffId        String?   @db.Uuid
+  grantedAt             DateTime  @default(now()) @db.Timestamptz(6)
+  expiresAt             DateTime? @db.Timestamptz(6)
+  revokedAt             DateTime? @db.Timestamptz(6)
+  revokeReason          String?
+  createdAt             DateTime  @default(now()) @db.Timestamptz(6)
+
+  patient    Patient  @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  facility   Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  /// Staff member who witnessed or captured the consent.
+  recordedBy User?    @relation(fields: [witnessStaffId], references: [id], onDelete: SetNull)
+
+  @@index([facilityId, patientId, consentType])
+  @@map("patient_consents")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Scheduling  (Appointment Scheduling.pdf)
+// ───────────────────────────────────────────────────────────────────────────
+
+model Clinic {
+  id                     String   @id @db.Uuid
+  facilityId             String   @db.Uuid
+  name                   String
+  /// Session length in minutes; the manual asks for a duration per booking,
+  /// so this is the default a booking inherits.
+  defaultDurationMinutes Int      @default(15)
+  active                 Boolean  @default(true)
+  sortOrder              Int      @default(0)
+  createdAt              DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt              DateTime @updatedAt @db.Timestamptz(6)
+
+  facility           Facility            @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  appointments       Appointment[]
+  encounters         Encounter[]
+  labRequests        LabRequest[]
+  imagingRequests    ImagingRequest[]
+  prescriptions      Prescription[]
+  procedures         ProcedureRequest[]
+  consumableRequests ConsumableRequest[]
+  medicalReports     MedicalReport[]
+  billLines          BillLine[]
+  wards              Ward[]
+
+  @@unique([facilityId, name])
+  @@index([facilityId, active, sortOrder])
+  @@map("clinics")
+}
+
+/// Locations and devices that can be booked — Appointment Scheduling p6.
+model Resource {
+  id         String   @id @db.Uuid
+  facilityId String   @db.Uuid
+  name       String
+  /// "Location" | "Device"
+  kind       String
+  /// Set when the device is out of service, which blocks booking.
+  available  Boolean  @default(true)
+  sortOrder  Int      @default(0)
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(6)
+
+  facility     Facility          @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  bookings     ResourceBooking[]
+  /// Clinic rooms a clinician can be booked into for a consultation slot.
+  appointments Appointment[]
+
+  @@unique([facilityId, name])
+  @@index([facilityId, kind, available])
+  @@map("resources")
+}
+
+model Appointment {
+  id                String    @id @db.Uuid
+  facilityId        String    @db.Uuid
+  /// `APT/16/05/0101`
+  appointmentId     String
+  patientId         String    @db.Uuid
+  clinicId          String?   @db.Uuid
+  clinicianId       String?   @db.Uuid
+  roomResourceId    String?   @db.Uuid
+  /// Denormalised for the booking grid, where the join would be wasteful.
+  department        String?
+  /// "Regular visit" | "Follow up visit" | "Investigation review"
+  appointmentType   String
+  /// "Confirmed" | "Unconfirmed" | "Missed"
+  state             String    @default("Unconfirmed")
+  startsAt          DateTime  @db.Timestamptz(6)
+  endsAt            DateTime  @db.Timestamptz(6)
+  durationMinutes   Int       @default(15)
+  /// Walk-ins are registered on the fly — Appointment Scheduling p7.
+  walkIn            Boolean   @default(false)
+  referredBy        String?
+  referralCompanyId String?   @db.Uuid
+  checkedIn         Boolean   @default(false)
+  checkedInAt       DateTime? @db.Timestamptz(6)
+  /// Appointment has no own encounter until the patient arrives; the link is
+  /// owned by `Encounter.appointmentId`, so this row stays immutable once booked.
+  cancelledAt       DateTime? @db.Timestamptz(6)
+  cancelReason      String?
+  notes             String?
+  createdAt         DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime  @updatedAt @db.Timestamptz(6)
+
+  facility         Facility          @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient          Patient           @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  clinic           Clinic?           @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  clinician        User?             @relation(fields: [clinicianId], references: [id], onDelete: SetNull)
+  room             Resource?         @relation(fields: [roomResourceId], references: [id], onDelete: SetNull)
+  /// Company whose referral code this booking was made under.
+  referralCompany  ReferralCompany?  @relation(fields: [referralCompanyId], references: [id], onDelete: SetNull)
+  /// The slot itself is booked in `ResourceBooking` so double-booking can be
+  /// refused by the database, not only by application code.
+  resourceBookings ResourceBooking[]
+  /// Reverse of `Encounter.appointment` — the consult that resulted from
+  /// checking in for this slot. Read-only; the foreign key is owned by the
+  /// encounter so a booked slot is never mutated.
+  encounter        Encounter?
+
+  @@unique([facilityId, appointmentId])
+  @@index([facilityId, startsAt])
+  @@index([facilityId, state, startsAt])
+  @@index([facilityId, patientId, startsAt])
+  @@index([facilityId, clinicId, startsAt])
+  @@index([facilityId, clinicianId, startsAt])
+  @@map("appointments")
+}
+
+/// Resource double-booking guard. The exclusion constraint is added in SQL
+/// because Prisma cannot express a range-overlap exclusion.
+model ResourceBooking {
+  id               String   @id @db.Uuid
+  facilityId       String   @db.Uuid
+  resourceId       String   @db.Uuid
+  appointmentId    String?  @db.Uuid
+  procedureId      String?  @db.Uuid
+  imagingRequestId String?  @db.Uuid
+  startsAt         DateTime @db.Timestamptz(6)
+  endsAt           DateTime @db.Timestamptz(6)
+  createdAt        DateTime @default(now()) @db.Timestamptz(6)
+
+  resource       Resource          @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+  appointment    Appointment?      @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  procedure      ProcedureRequest? @relation(fields: [procedureId], references: [id], onDelete: Cascade)
+  imagingRequest ImagingRequest?   @relation(fields: [imagingRequestId], references: [id], onDelete: Cascade)
+
+  @@index([facilityId, resourceId, startsAt])
+  @@index([facilityId, appointmentId])
+  @@map("resource_bookings")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Encounters & the Chart/SOAP clerking process  (Medical Encounter.pdf)
+// ───────────────────────────────────────────────────────────────────────────
+
+model Encounter {
+  id                     String    @id @db.Uuid
+  facilityId             String    @db.Uuid
+  /// `ENC/16/05/0041`
+  encounterId            String
+  patientId              String    @db.Uuid
+  clinicId               String?   @db.Uuid
+  clinicianId            String?   @db.Uuid
+  appointmentId          String?   @unique @db.Uuid
+  /// "Regular visit" | "Follow up visit" | "Investigation review"
+  encounterType          String
+  /// "Scheduled" | "Checked in" | "In progress" | "Completed" | "Cancelled"
+  state                  String    @default("Scheduled")
+  scheduledAt            DateTime  @db.Timestamptz(6)
+  startedAt              DateTime? @db.Timestamptz(6)
+  concludedAt            DateTime? @db.Timestamptz(6)
+  /// 1-indexed position in `CLERKING_STEPS`. §1.5 gap 8: the step data itself
+  /// lives in `EncounterStep`, which did not exist before this backend.
+  currentStep            Int       @default(1)
+  /// Set once step 11 "Sign & close" completes. A signed chart is immutable.
+  signedOff              Boolean   @default(false)
+  signedOffAt            DateTime? @db.Timestamptz(6)
+  signedOffById          String?   @db.Uuid
+  /// Free-text diagnosis summary shown on the encounter list.
+  primaryDiagnosis       String?
+  /// Diagnosis codes, where the facility uses them.
+  diagnosisCodes         String[]  @default([])
+  /// "Within this Facility" | "To Another Facility"
+  referredTo             String?
+  referredSpecialisation String?
+  referringFacilityName  String?
+  disposition            String?
+  summary                String?
+  createdAt              DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt              DateTime  @updatedAt @db.Timestamptz(6)
+
+  facility    Facility     @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient     Patient      @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  clinic      Clinic?      @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  clinician   User?        @relation("EncounterClinician", fields: [clinicianId], references: [id], onDelete: SetNull)
+  appointment Appointment? @relation(fields: [appointmentId], references: [id], onDelete: SetNull)
+
+  steps            EncounterStep[]
+  diagnoses        Diagnosis[]
+  allergiesChecked Boolean            @default(false)
+  labRequests      LabRequest[]
+  imagingRequests  ImagingRequest[]
+  prescriptions    Prescription[]
+  procedures       ProcedureRequest[]
+
+  @@unique([facilityId, encounterId])
+  @@index([facilityId, scheduledAt])
+  @@index([facilityId, state, scheduledAt])
+  @@index([facilityId, patientId, scheduledAt])
+  @@index([facilityId, signedOff])
+  @@map("encounters")
+}
+
+/// §1.5 gap 8 — the single largest piece of missing domain. One row per
+/// clerking step, content in JSONB so the shape of a SOAP note does not force
+/// a migration every time the manual is clarified.
+model EncounterStep {
+  id            String    @id @db.Uuid
+  facilityId    String    @db.Uuid
+  encounterId   String    @db.Uuid
+  /// 1..11, matching `CLERKING_STEPS`.
+  stepNumber    Int
+  /// Denormalised step name so a history read needs no join and no registry load.
+  stepKey       String
+  /// JSONB, shape depends on `stepKey`. Free text for the narrative steps,
+  /// structured arrays for Examination and Allergy check.
+  content       Json      @default("{}")
+  completed     Boolean   @default(false)
+  completedAt   DateTime? @db.Timestamptz(6)
+  completedById String?   @db.Uuid
+  createdAt     DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt     DateTime  @updatedAt @db.Timestamptz(6)
+
+  encounter Encounter @relation(fields: [encounterId], references: [id], onDelete: Cascade)
+
+  @@unique([encounterId, stepNumber])
+  @@index([facilityId, encounterId])
+  @@map("encounter_steps")
+}
+
+model Diagnosis {
+  id             String    @id @db.Uuid
+  facilityId     String    @db.Uuid
+  encounterId    String?   @db.Uuid
+  patientId      String    @db.Uuid
+  /// ICD-10 or the facility's own code.
+  code           String?
+  description    String
+  /// Primary, secondary, differential — the manual ranks these.
+  rank           Int       @default(1)
+  clinicalStatus String    @default("Active")
+  effectiveFrom  DateTime  @default(now()) @db.Timestamptz(6)
+  effectiveTo    DateTime? @db.Timestamptz(6)
+  enteredAt      DateTime  @default(now()) @db.Timestamptz(6)
+  enteredById    String?   @db.Uuid
+
+  encounter Encounter? @relation(fields: [encounterId], references: [id], onDelete: Cascade)
+
+  @@unique([facilityId, encounterId, code, rank])
+  @@index([facilityId, patientId, effectiveFrom])
+  @@map("diagnoses")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Inpatient  (Inpatient Care.pdf)
+// ───────────────────────────────────────────────────────────────────────────
+
+model Ward {
+  id           String   @id @db.Uuid
+  facilityId   String   @db.Uuid
+  name         String
+  /// `MW`, `SW`, `MWT`, `HDU` — prefixes the bed labels MW-01, HDU-01.
+  code         String
+  /// Attaches the ward to a clinic department for occupancy reporting.
+  clinicId     String?  @db.Uuid
+  /// Consultant responsible for the ward, per Inpatient Care p2.
+  consultantId String?  @db.Uuid
+  dailyCharge  Decimal  @default(0) @db.Decimal(18, 2)
+  active       Boolean  @default(true)
+  sortOrder    Int      @default(0)
+  createdAt    DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(6)
+
+  facility   Facility    @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  clinic     Clinic?     @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  beds       Bed[]
+  admissions Admission[]
+
+  @@unique([facilityId, code])
+  @@index([facilityId, active, sortOrder])
+  @@map("wards")
+}
+
+model Bed {
+  id                   String    @id @db.Uuid
+  facilityId           String    @db.Uuid
+  wardId               String    @db.Uuid
+  /// "MW-01" — ward code plus two digits.
+  label                String
+  /// "Occupied" | "Available" | "Cleaning" | "Reserved". Denormalised cache of
+  /// the open admission (see `admissions` below); written in the same
+  /// transaction that assigns or frees the bed, never independently.
+  status               String    @default("Available")
+  /// Reserved-for-a-patient without admission yet.
+  reservedForPatientId String?   @db.Uuid
+  reservedUntil        DateTime? @db.Timestamptz(6)
+  /// Daily rate overrides the ward charge where a bed class differs.
+  dailyCharge          Decimal   @default(0) @db.Decimal(18, 2)
+  active               Boolean   @default(true)
+  sortOrder            Int       @default(0)
+  notes                String?
+  createdAt            DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt            DateTime  @updatedAt @db.Timestamptz(6)
+
+  facility   Facility    @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  ward       Ward        @relation(fields: [wardId], references: [id], onDelete: Cascade)
+  /// One-to-many over time: a bed is reused by successive admissions, so the
+  /// foreign key lives on `Admission.bedId` and no back-pointer is stored here.
+  /// Storing the occupant on the bed would erase the link to a past admission.
+  admissions Admission[]
+
+  @@unique([facilityId, label])
+  @@index([facilityId, status])
+  @@index([facilityId, wardId, status])
+  @@map("beds")
+}
+
+model Admission {
+  id                       String    @id @db.Uuid
+  facilityId               String    @db.Uuid
+  /// `ADM/16/05/0201`
+  admissionId              String
+  patientId                String    @db.Uuid
+  /// No `state` column. lib/types.ts models admission as two booleans —
+  /// `admitted` and `inbound` — and both are derived, not stored:
+  ///   admitted = admittedAt IS NOT NULL
+  ///   inbound  = admittedAt IS NOT NULL AND bedId IS NULL   (Inpatient Care p4)
+  /// Storing a third encoding of that fact was how the invented "Inbound"
+  /// string got in, so the derivation is the only representation. The inbound
+  /// queue gets a partial index in the hand-written migrations.
+  wardId                   String?   @db.Uuid
+  bedId                    String?   @db.Uuid
+  consultantId             String?   @db.Uuid
+  referringDoctorName      String?
+  admittingDoctorId        String?   @db.Uuid
+  diagnosis                String?
+  requestedAt              DateTime  @default(now()) @db.Timestamptz(6)
+  admittedAt               DateTime? @db.Timestamptz(6)
+  /// Daily bed charges accrue from this instant — Inpatient Care p4.
+  bedChargeStartsAt        DateTime? @db.Timestamptz(6)
+  expectedDischargeAt      DateTime? @db.Timestamptz(6)
+  /// "Normal discharge" | "Refer to another facility" | "Deceased"
+  dischargeType            String?
+  dischargedAt             DateTime? @db.Timestamptz(6)
+  /// The discharge form the manual requires before the bed frees up.
+  dischargeFormCompletedAt DateTime? @db.Timestamptz(6)
+  dischargeSummary         String?
+  dischargedToFacilityName String?
+  /// Set of charges already accrued, kept as a stored aggregate for the bed board.
+  accruedBedCharges        Decimal   @default(0) @db.Decimal(18, 2)
+  lastBedChargeAt          DateTime? @db.Timestamptz(6)
+  createdAt                DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt                DateTime  @updatedAt @db.Timestamptz(6)
+
+  facility      Facility         @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient       Patient          @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  ward          Ward?            @relation(fields: [wardId], references: [id], onDelete: SetNull)
+  bed           Bed?             @relation(fields: [bedId], references: [id], onDelete: SetNull)
+  clinicalTasks ClinicalTask[]
+  vitals        VitalReading[]
+  marEntries    MarEntry[]
+  fluidEntries  FluidEntry[]
+  dailyCharges  DailyBedCharge[]
+
+  @@unique([facilityId, admissionId])
+  @@index([facilityId, patientId, admittedAt])
+  @@index([facilityId, bedId])
+  @@index([facilityId, requestedAt])
+  @@map("admissions")
+}
+
+/// One row per day of bed occupancy per admission. This is what makes the
+/// "show me the daily bed charge breakdown" question answerable; §7.6.
+model DailyBedCharge {
+  id          String   @id @db.Uuid
+  facilityId  String   @db.Uuid
+  admissionId String   @db.Uuid
+  chargeDate  DateTime @db.Date
+  /// Rate applied, copied from the bed/ward so a later price change cannot
+  /// retroactively alter a historical bill.
+  rate        Decimal  @db.Decimal(18, 2)
+  amount      Decimal  @db.Decimal(18, 2)
+  /// "full_day" | "half_day" | "prorated" per BED_CHARGE_PARTIAL_DAY_POLICY.
+  policy      String   @default("full_day")
+  billLineId  String?  @db.Uuid
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+
+  admission Admission @relation(fields: [admissionId], references: [id], onDelete: Cascade)
+  billLine  BillLine? @relation(fields: [billLineId], references: [id], onDelete: SetNull)
+
+  @@unique([admissionId, chargeDate])
+  @@index([facilityId, chargeDate])
+  @@map("daily_bed_charges")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Nursing  (Nursing Services And Clinical Task.pdf, Inpatient Care p5/p9/p11)
+// ───────────────────────────────────────────────────────────────────────────
+
+/// EWS is derived on read, never persisted (ADR-013, §1.5 gap 5). The frontend
+/// already recomputes it in bed-board.tsx; the server is now authoritative.
+model VitalReading {
+  id               String    @id @db.Uuid
+  facilityId       String    @db.Uuid
+  patientId        String    @db.Uuid
+  admissionId      String?   @db.Uuid
+  recordedAt       DateTime  @db.Timestamptz(6)
+  recordedById     String?   @db.Uuid
+  /// Captured verbatim alongside the name, so the observation chart shows who
+  /// recorded it even after the staff record is archived.
+  recordedByName   String?
+  respiratoryRate  Int
+  oxygenSaturation Int
+  /// Celsius.
+  temperature      Float
+  systolic         Int
+  diastolic        Int
+  pulse            Int
+  /// "A" | "V" | "P" | "U"
+  avpu             String    @default("A")
+  painScore        Int?
+  bloodGlucose     Int?
+  /// Any measurement flagged as a critical value triggers escalation.
+  criticalFlag     Boolean   @default(false)
+  notes            String?
+  /// Observations are corrected by amendment, never updated destructively.
+  amendedFromId    String?   @db.Uuid
+  voidedAt         DateTime? @db.Timestamptz(6)
+  voidReason       String?
+  createdAt        DateTime  @default(now()) @db.Timestamptz(6)
+
+  facility   Facility   @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient    Patient    @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  admission  Admission? @relation(fields: [admissionId], references: [id], onDelete: SetNull)
+  recordedBy User?      @relation(fields: [recordedById], references: [id], onDelete: SetNull)
+
+  @@index([facilityId, patientId, recordedAt])
+  @@index([facilityId, admissionId, recordedAt])
+  @@index([facilityId, recordedAt])
+  @@map("vital_readings")
+}
+
+/// A repeating observation or intervention order — the clinical task list.
+model ClinicalTask {
+  id              String     @id @db.Uuid
+  facilityId      String     @db.Uuid
+  patientId       String     @db.Uuid
+  admissionId     String?    @db.Uuid
+  /// "Temperature" | "Blood pressure" | … (8 categories, registry-guarded)
+  category        String
+  /// Number of times the task should be executed in its cycle.
+  taskCount       Int
+  /// Human-readable interval, e.g. "4 hourly". Minutes are stored separately so
+  /// due-time maths never has to parse prose.
+  interval        String
+  intervalMinutes Int
+  startsAt        DateTime   @db.Timestamptz(6)
+  /// Times the task actually happened.
+  completedCount  Int        @default(0)
+  /// Denormalised for the list view; recomputed from readings on write.
+  lastReading     String?
+  lastCompletedAt DateTime?  @db.Timestamptz(6)
+  /// "Due" | "Overdue" | "Completed"
+  status          String     @default("Due")
+  /// Explicit due times, one per execution. Generated at creation.
+  dueTimes        DateTime[] @default([])
+  assignedToId    String?    @db.Uuid
+  completedById   String?    @db.Uuid
+  completedAt     DateTime?  @db.Timestamptz(6)
+  notes           String?
+  createdAt       DateTime   @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime   @updatedAt @db.Timestamptz(6)
+
+  facility    Facility   @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient     Patient    @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  admission   Admission? @relation(fields: [admissionId], references: [id], onDelete: SetNull)
+  completedBy User?      @relation("TaskCompletedBy", fields: [completedById], references: [id], onDelete: SetNull)
+
+  @@index([facilityId, status])
+  @@index([facilityId, patientId, status])
+  @@index([facilityId, admissionId, status])
+  @@map("clinical_tasks")
+}
+
+/// Medication Administration Record — Inpatient Care p9/p11.
+model MarEntry {
+  id                    String    @id @db.Uuid
+  facilityId            String    @db.Uuid
+  patientId             String    @db.Uuid
+  admissionId           String?   @db.Uuid
+  prescriptionId        String?   @db.Uuid
+  prescriptionLineId    String?   @db.Uuid
+  drug                  String
+  strength              String?
+  frequency             String
+  /// Oral, IV, IM, SC, … — free text because the manual's list is extensible.
+  route                 String
+  dueAt                 DateTime  @db.Timestamptz(6)
+  /// "Due" | "Administered" | "Not administered"
+  status                String    @default("Due")
+  doseGiven             String?
+  administeredAt        DateTime? @db.Timestamptz(6)
+  administeredById      String?   @db.Uuid
+  notAdministeredReason String?
+  comment               String?
+  /// "as needed" — needs an administration count rather than a fixed schedule.
+  prn                   Boolean   @default(false)
+  timesGiven            Int       @default(0)
+  /// Stock movement rows this administration consumed.
+  createdAt             DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt             DateTime  @updatedAt @db.Timestamptz(6)
+
+  facility       Facility      @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient        Patient       @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  admission      Admission?    @relation(fields: [admissionId], references: [id], onDelete: SetNull)
+  prescription   Prescription? @relation(fields: [prescriptionId], references: [id], onDelete: SetNull)
+  administeredBy User?         @relation("MarAdministeredBy", fields: [administeredById], references: [id], onDelete: SetNull)
+
+  @@index([facilityId, patientId, dueAt])
+  @@index([facilityId, status, dueAt])
+  @@index([facilityId, admissionId, dueAt])
+  @@index([facilityId, prescriptionLineId])
+  @@map("mar_entries")
+}
+
+/// §1.5 gap 3 — the model exists in the frontend with no UI. Built now.
+model FluidEntry {
+  id             String   @id @db.Uuid
+  facilityId     String   @db.Uuid
+  patientId      String   @db.Uuid
+  admissionId    String?  @db.Uuid
+  /// "Input" | "Output"
+  direction      String
+  route          String
+  volumeMl       Int
+  recordedAt     DateTime @db.Timestamptz(6)
+  recordedById   String?  @db.Uuid
+  recordedByName String?
+  /// "IV fluid", "Oral", "Urine", "Drain", … — a specific route detail.
+  fluidType      String?
+  notes          String?
+  createdAt      DateTime @default(now()) @db.Timestamptz(6)
+
+  facility   Facility   @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient    Patient    @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  admission  Admission? @relation(fields: [admissionId], references: [id], onDelete: SetNull)
+  recordedBy User?      @relation(fields: [recordedById], references: [id], onDelete: SetNull)
+
+  @@index([facilityId, patientId, recordedAt])
+  @@index([facilityId, admissionId, recordedAt])
+  @@map("fluid_entries")
+}
+
+/// §1.5 gap 4 — ward-level and patient-level events both use this table;
+/// `patientId` is null for a ward event.
+model SpecialEvent {
+  id             String    @id @db.Uuid
+  facilityId     String    @db.Uuid
+  patientId      String?   @db.Uuid
+  admissionId    String?   @db.Uuid
+  wardId         String?   @db.Uuid
+  title          String
+  details        String
+  at             DateTime  @default(now()) @db.Timestamptz(6)
+  recordedById   String?   @db.Uuid
+  recordedByName String
+  /// Follow-up action agreed at the event.
+  actionTaken    String?
+  resolvedAt     DateTime? @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(6)
+
+  facility Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient  Patient? @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@index([facilityId, at])
+  @@index([facilityId, patientId, at])
+  @@map("special_events")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Laboratory  (Lab Module.pdf, Lab tests.pdf)
+// ───────────────────────────────────────────────────────────────────────────
+
+model LabTest {
+  id                String   @id @db.Uuid
+  facilityId        String   @db.Uuid
+  name              String
+  panelId           String?  @db.Uuid
+  /// "Haematology", "Microbiology", "Chemistry", "Serology", …
+  department        String?
+  specimen          String?
+  method            String?
+  price             Decimal  @default(0) @db.Decimal(18, 2)
+  /// TAT targets per priority, overridable per test.
+  tatRoutineMinutes Int?
+  tatUrgentMinutes  Int?
+  tatStatMinutes    Int?
+  /// Values outside these bounds raise a critical alert, which pages a clinician.
+  criticalLow       Float?
+  criticalHigh      Float?
+  active            Boolean  @default(true)
+  createdAt         DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime @updatedAt @db.Timestamptz(6)
+
+  facility    Facility     @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  panel       LabPanel?    @relation(fields: [panelId], references: [id], onDelete: SetNull)
+  results     LabResult[]
+  /// Orders that requested this test.
+  labRequests LabRequest[]
+
+  @@unique([facilityId, name])
+  @@index([facilityId, department, active])
+  @@map("lab_tests")
+}
+
+model LabPanel {
+  id          String   @id @db.Uuid
+  facilityId  String   @db.Uuid
+  name        String
+  description String?
+  price       Decimal  @default(0) @db.Decimal(18, 2)
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(6)
+
+  facility    Facility          @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  tests       LabTest[]
+  /// Per-panel requests expanded from an order, one per constituent test.
+  requests    LabPanelRequest[]
+  /// Orders placed for the whole panel in one action.
+  labRequests LabRequest[]
+
+  @@unique([facilityId, name])
+  @@index([facilityId, active])
+  @@map("lab_panels")
+}
+
+model LabRequest {
+  id                 String    @id @db.Uuid
+  facilityId         String    @db.Uuid
+  /// `LAB/16/05/0301`
+  labRequestId       String
+  patientId          String    @db.Uuid
+  clinicId           String?   @db.Uuid
+  encounterId        String?   @db.Uuid
+  orderedById        String?   @db.Uuid
+  testId             String?   @db.Uuid
+  panelId            String?   @db.Uuid
+  testName           String
+  panelName          String?
+  /// "Central Laboratory", "Haematology", …
+  businessUnit       String
+  /// "Laboratory module" | "Chart/SOAP" | "Patient profile"
+  orderedVia         String
+  requestedAt        DateTime  @default(now()) @db.Timestamptz(6)
+  /// "Open Request" | "Specimen taken" | … (8 states, registry-guarded)
+  state              String    @default("Open Request")
+  /// "Routine" | "Urgent" | "STAT"
+  priority           String    @default("Routine")
+  clinicalNotes      String?
+  /// Lab tests p2 — specimen collection is compulsory.
+  specimenTakenAt    DateTime? @db.Timestamptz(6)
+  specimenTakenById  String?   @db.Uuid
+  specimenReceivedAt DateTime? @db.Timestamptz(6)
+  resultFilledAt     DateTime? @db.Timestamptz(6)
+  resultFilledById   String?   @db.Uuid
+  approvedAt         DateTime? @db.Timestamptz(6)
+  approvedById       String?   @db.Uuid
+  rejectedAt         DateTime? @db.Timestamptz(6)
+  rejectedReason     String?
+  cancelledAt        DateTime? @db.Timestamptz(6)
+  cancelReason       String?
+  /// True once any result is critical; drives the escalation notification.
+  hasCriticalResult  Boolean   @default(false)
+  /// Bill line raised when the request was created with "Bill Now".
+  billLineId         String?   @unique @db.Uuid
+  createdAt          DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt          DateTime  @updatedAt @db.Timestamptz(6)
+
+  facility      Facility          @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient       Patient           @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  clinic        Clinic?           @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  encounter     Encounter?        @relation(fields: [encounterId], references: [id], onDelete: SetNull)
+  orderedBy     User?             @relation("LabOrderedBy", fields: [orderedById], references: [id], onDelete: SetNull)
+  test          LabTest?          @relation(fields: [testId], references: [id], onDelete: SetNull)
+  panel         LabPanel?         @relation(fields: [panelId], references: [id], onDelete: SetNull)
+  results       LabResult[]
+  panelRequests LabPanelRequest[]
+  billLine      BillLine?         @relation(fields: [billLineId], references: [id], onDelete: SetNull)
+
+  @@unique([facilityId, labRequestId])
+  @@index([facilityId, state, requestedAt])
+  @@index([facilityId, patientId, requestedAt])
+  @@index([facilityId, priority, state])
+  @@index([facilityId, hasCriticalResult])
+  @@map("lab_requests")
+}
+
+/// A panel expands into one request per constituent test at order time.
+model LabPanelRequest {
+  id             String   @id @db.Uuid
+  facilityId     String   @db.Uuid
+  panelRequestId String   @db.Uuid
+  panelId        String   @db.Uuid
+  labRequestId   String   @db.Uuid
+  createdAt      DateTime @default(now()) @db.Timestamptz(6)
+
+  panel        LabPanel   @relation(fields: [panelId], references: [id], onDelete: Cascade)
+  panelRequest LabRequest @relation(fields: [labRequestId], references: [id], onDelete: Cascade)
+
+  @@unique([panelRequestId, panelId])
+  @@index([facilityId, panelId])
+  @@map("lab_panel_requests")
+}
+
+model LabResult {
+  id                       String    @id @db.Uuid
+  facilityId               String    @db.Uuid
+  labRequestId             String    @db.Uuid
+  testId                   String?   @db.Uuid
+  test                     String
+  /// Numeric analytes keep a numeric column so reference-range comparison is
+  /// arithmetic, not string parsing. Textual results store only `valueText`.
+  valueNumeric             Float?
+  valueText                String?
+  unit                     String?
+  /// Stored verbatim so the printed report shows what the lab wrote.
+  referenceRange           String?
+  refLow                   Float?
+  refHigh                  Float?
+  /// "Abnormal High" | "Abnormal Low" | "Normal" — derived, but stored so a
+  /// printed report is reproducible even if the reference range is edited later.
+  flag                     String?
+  /// A result outside the critical bounds; requires escalation acknowledgement.
+  isCritical               Boolean   @default(false)
+  criticalAcknowledgedAt   DateTime? @db.Timestamptz(6)
+  criticalAcknowledgedById String?   @db.Uuid
+  performedAt              DateTime? @db.Timestamptz(6)
+  performedById            String?   @db.Uuid
+  notes                    String?
+  voidedAt                 DateTime? @db.Timestamptz(6)
+  voidReason               String?
+  createdAt                DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt                DateTime  @updatedAt @db.Timestamptz(6)
+
+  labRequest     LabRequest @relation(fields: [labRequestId], references: [id], onDelete: Cascade)
+  /// Catalogue entry, when the result maps to one. `test` itself stays the free
+  /// text the lab wrote, so an out-of-catalogue result can still be recorded.
+  testDefinition LabTest?   @relation(fields: [testId], references: [id], onDelete: SetNull)
+  performedBy    User?      @relation(fields: [performedById], references: [id], onDelete: SetNull)
+
+  @@index([facilityId, labRequestId])
+  @@index([facilityId, isCritical])
+  @@map("lab_results")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Imaging  (Imaging.pdf)
+// ───────────────────────────────────────────────────────────────────────────
+
+model ImagingInvestigation {
+  id         String   @id @db.Uuid
+  facilityId String   @db.Uuid
+  name       String
+  modality   String?
+  bodyPart   String?
+  price      Decimal  @default(0) @db.Decimal(18, 2)
+  /// Resource booked for the capture (the scanner or the theatre).
+  resourceId String?  @db.Uuid
+  active     Boolean  @default(true)
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(6)
+
+  facility Facility         @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  requests ImagingRequest[]
+
+  @@unique([facilityId, name])
+  @@index([facilityId, modality, active])
+  @@map("imaging_investigations")
+}
+
+model ImagingRequest {
+  id               String    @id @db.Uuid
+  facilityId       String    @db.Uuid
+  /// `SC16/05/04/0003` — note the date-embedded pattern (§1.6).
+  imagingRequestId String
+  patientId        String    @db.Uuid
+  clinicId         String?   @db.Uuid
+  encounterId      String?   @db.Uuid
+  investigationId  String?   @db.Uuid
+  requestedById    String?   @db.Uuid
+  investigation    String
+  businessUnit     String
+  /// "Imaging module" | "Chart/SOAP" | "Patient profile"
+  orderedVia       String
+  requestedAt      DateTime  @default(now()) @db.Timestamptz(6)
+  /// "Open request" | "Captured" | "Awaiting" | "Approved" | "Rejected"
+  state            String    @default("Open request")
+  clinicalNotes    String?
+  bookedResourceId String?   @db.Uuid
+  scheduledAt      DateTime? @db.Timestamptz(6)
+  /// Scanned but not yet reported — the request can no longer be cancelled.
+  capturedAt       DateTime? @db.Timestamptz(6)
+  reportedAt       DateTime? @db.Timestamptz(6)
+  reportedById     String?   @db.Uuid
+  reportNotes      String?
+  approvedAt       DateTime? @db.Timestamptz(6)
+  approvedById     String?   @db.Uuid
+  rejectedAt       DateTime? @db.Timestamptz(6)
+  rejectedReason   String?
+  cancelledAt      DateTime? @db.Timestamptz(6)
+  cancelReason     String?
+  billLineId       String?   @unique @db.Uuid
+  createdAt        DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt        DateTime  @updatedAt @db.Timestamptz(6)
+
+  facility         Facility              @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient          Patient               @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  clinic           Clinic?               @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  encounter        Encounter?            @relation(fields: [encounterId], references: [id], onDelete: SetNull)
+  investigationRef ImagingInvestigation? @relation(fields: [investigationId], references: [id], onDelete: SetNull)
+  requestedBy      User?                 @relation(fields: [requestedById], references: [id], onDelete: SetNull)
+  billLine         BillLine?             @relation(fields: [billLineId], references: [id], onDelete: SetNull)
+  /// Scanner/theatre time reserved for this capture.
+  resourceBookings ResourceBooking[]
+  attachments      Attachment[]
+
+  @@unique([facilityId, imagingRequestId])
+  @@index([facilityId, state, requestedAt])
+  @@index([facilityId, patientId, requestedAt])
+  @@map("imaging_requests")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Pharmacy & inventory  (Pharmacy Module.pdf)
+// ───────────────────────────────────────────────────────────────────────────
+
+model Drug {
+  id                String   @id @db.Uuid
+  facilityId        String   @db.Uuid
+  /// WHO Essential Drug List generic — the form preloads these.
+  generic           String
+  brand             String
+  strength          String
+  form              String?
+  /// The formulary is a drug plan that covers this item.
+  formulary         String?
+  unit              String   @default("Tablet")
+  packSize          Int      @default(1)
+  unitPrice         Decimal  @default(0) @db.Decimal(18, 2)
+  /// Emitted to pharmacy, per the manual.
+  requiresColdChain Boolean  @default(false)
+  controlled        Boolean  @default(false)
+  active            Boolean  @default(true)
+  createdAt         DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime @updatedAt @db.Timestamptz(6)
+
+  facility          Facility           @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  batches           DrugBatch[]
+  stockMoves        DrugStockMove[]
+  prescriptionLines PrescriptionLine[]
+
+  @@unique([facilityId, generic, brand, strength])
+  @@index([facilityId, active])
+  @@map("drugs")
+}
+
+model DrugBatch {
+  id         String   @id @db.Uuid
+  facilityId String   @db.Uuid
+  drugId     String   @db.Uuid
+  batchNo    String
+  expiryDate DateTime @db.Date
+  /// Quantity on hand. FEFO dispensing draws from the earliest expiry.
+  stock      Int      @default(0)
+  /// Quantity reserved against a filled-but-undispensed prescription.
+  reserved   Int      @default(0)
+  unitPrice  Decimal  @default(0) @db.Decimal(18, 2)
+  supplier   String?
+  receivedAt DateTime @default(now()) @db.Timestamptz(6)
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(6)
+
+  facility   Facility        @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  drug       Drug            @relation(fields: [drugId], references: [id], onDelete: Cascade)
+  stockMoves DrugStockMove[]
+
+  @@unique([facilityId, drugId, batchNo])
+  @@index([facilityId, drugId, expiryDate])
+  @@index([facilityId, expiryDate])
+  @@map("drug_batches")
+}
+
+/// Append-only stock ledger. `quantity` is signed: in positive, out negative.
+model DrugStockMove {
+  id            String   @id @db.Uuid
+  facilityId    String   @db.Uuid
+  drugId        String   @db.Uuid
+  batchId       String?  @db.Uuid
+  /// "receipt" | "dispense" | "return" | "adjustment" | "transfer" | "write_off"
+  reason        String
+  quantity      Int
+  balanceAfter  Int?
+  referenceType String?
+  referenceId   String?  @db.Uuid
+  performedById String?  @db.Uuid
+  notes         String?
+  occurredAt    DateTime @default(now()) @db.Timestamptz(6)
+  createdAt     DateTime @default(now()) @db.Timestamptz(6)
+
+  facility    Facility   @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  drug        Drug       @relation(fields: [drugId], references: [id], onDelete: Cascade)
+  batch       DrugBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  performedBy User?      @relation(fields: [performedById], references: [id], onDelete: SetNull)
+
+  @@index([facilityId, drugId, occurredAt])
+  @@index([facilityId, batchId])
+  @@map("drug_stock_moves")
+}
+
+model Prescription {
+  id                         String    @id @db.Uuid
+  facilityId                 String    @db.Uuid
+  /// `RX/16/05/0401`
+  prescriptionId             String
+  patientId                  String    @db.Uuid
+  clinicId                   String?   @db.Uuid
+  encounterId                String?   @db.Uuid
+  prescribedById             String?   @db.Uuid
+  /// Pharmacy p3 — business unit is mandatory.
+  businessUnit               String
+  /// The drug plan covering this prescription.
+  formulary                  String?
+  writtenAt                  DateTime  @default(now()) @db.Timestamptz(6)
+  /// "Encounter Chart/SOAP" | "Patient regimen tab" | "Pharmacy module"
+  writtenVia                 String
+  /// "Open" | "Filled" | "Completed" | "Substituted" | "Cancelled"
+  state                      String    @default("Open")
+  /// "Internal" | "External" — external means the record arrived from
+  /// another facility, which has no orders here.
+  origin                     String    @default("Internal")
+  /// Raised when a prescribed drug matches a current allergen (Pharmacy p7).
+  allergyAlert               String?
+  allergyAlertAcknowledgedAt DateTime? @db.Timestamptz(6)
+  substitutionFrom           String?
+  substitutionTo             String?
+  substitutionReason         String?
+  substitutedAt              DateTime? @db.Timestamptz(6)
+  dispensedAt                DateTime? @db.Timestamptz(6)
+  dispensedById              String?   @db.Uuid
+  cost                       Decimal?  @db.Decimal(18, 2)
+  outstandingBill            Decimal?  @db.Decimal(18, 2)
+  billLineId                 String?   @unique @db.Uuid
+  cancelledAt                DateTime? @db.Timestamptz(6)
+  cancelReason               String?
+  notes                      String?
+  createdAt                  DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt                  DateTime  @updatedAt @db.Timestamptz(6)
+
+  facility     Facility           @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient      Patient            @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  clinic       Clinic?            @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  encounter    Encounter?         @relation(fields: [encounterId], references: [id], onDelete: SetNull)
+  prescribedBy User?              @relation(fields: [prescribedById], references: [id], onDelete: SetNull)
+  lines        PrescriptionLine[]
+  marEntries   MarEntry[]
+  billLine     BillLine?          @relation(fields: [billLineId], references: [id], onDelete: SetNull)
+
+  @@unique([facilityId, prescriptionId])
+  @@index([facilityId, state, writtenAt])
+  @@index([facilityId, patientId, writtenAt])
+  @@map("prescriptions")
+}
+
+model PrescriptionLine {
+  id             String   @id @db.Uuid
+  facilityId     String   @db.Uuid
+  prescriptionId String   @db.Uuid
+  drugId         String?  @db.Uuid
+  generic        String
+  brand          String
+  strength       String
+  frequency      String
+  dose           String?
+  durationDays   Int      @default(1)
+  quantity       Int      @default(1)
+  refillable     Boolean  @default(false)
+  note           String?
+  sortOrder      Int      @default(0)
+  createdAt      DateTime @default(now()) @db.Timestamptz(6)
+
+  prescription Prescription @relation(fields: [prescriptionId], references: [id], onDelete: Cascade)
+  drug         Drug?        @relation(fields: [drugId], references: [id], onDelete: SetNull)
+
+  @@index([facilityId, prescriptionId])
+  @@map("prescription_lines")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Procedures  (Procedure.pdf)
+// ───────────────────────────────────────────────────────────────────────────
+
+model ProcedureType {
+  id                String   @id @db.Uuid
+  facilityId        String   @db.Uuid
+  name              String
+  category          String?
+  price             Decimal  @default(0) @db.Decimal(18, 2)
+  /// Pre-procedure checklist template — Procedure p8.
+  checklistTemplate Json     @default("[]")
+  /// Expected duration in minutes, for theatre scheduling.
+  durationMinutes   Int?
+  active            Boolean  @default(true)
+  createdAt         DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime @updatedAt @db.Timestamptz(6)
+
+  facility Facility           @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  requests ProcedureRequest[]
+
+  @@unique([facilityId, name])
+  @@index([facilityId, category, active])
+  @@map("procedure_types")
+}
+
+model ProcedureRequest {
+  id               String    @id @db.Uuid
+  facilityId       String    @db.Uuid
+  /// `RQ16/05/0112` — no slash after the prefix, no day component (§1.6).
+  procedureId      String
+  patientId        String    @db.Uuid
+  clinicId         String?   @db.Uuid
+  encounterId      String?   @db.Uuid
+  procedureTypeId  String?   @db.Uuid
+  requestedById    String?   @db.Uuid
+  location         String
+  businessUnit     String
+  category         String?
+  procedureName    String
+  primaryDiagnosis String?
+  requestNote      String?
+  referredBy       String?
+  /// "Open" | "Started" | "Concluded" | "Cancelled"
+  status           String    @default("Open")
+  /// "Bill Now" | "Bill Later"
+  billing          String    @default("Bill Later")
+  /// "Procedure module" | "Patient profile"
+  orderedVia       String
+  requestedAt      DateTime  @default(now()) @db.Timestamptz(6)
+  scheduledAt      DateTime? @db.Timestamptz(6)
+  startedAt        DateTime? @db.Timestamptz(6)
+  startedById      String?   @db.Uuid
+  concludedAt      DateTime? @db.Timestamptz(6)
+  concludedById    String?   @db.Uuid
+  cancelledAt      DateTime? @db.Timestamptz(6)
+  cancelReason     String?
+  billLineId       String?   @unique @db.Uuid
+  createdAt        DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt        DateTime  @updatedAt @db.Timestamptz(6)
+
+  facility         Facility                 @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient          Patient                  @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  clinic           Clinic?                  @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  encounter        Encounter?               @relation(fields: [encounterId], references: [id], onDelete: SetNull)
+  procedureType    ProcedureType?           @relation(fields: [procedureTypeId], references: [id], onDelete: SetNull)
+  requestedBy      User?                    @relation("ProcedureRequestedBy", fields: [requestedById], references: [id], onDelete: SetNull)
+  resources        ProcedureResource[]
+  consumables      ProcedureConsumable[]
+  medications      ProcedureMedication[]
+  notes            ProcedureNote[]
+  checklistItems   ProcedureChecklistItem[]
+  attachments      Attachment[]
+  billLine         BillLine?                @relation(fields: [billLineId], references: [id], onDelete: SetNull)
+  /// Theatre time reserved for this procedure.
+  resourceBookings ResourceBooking[]
+
+  @@unique([facilityId, procedureId])
+  @@index([facilityId, status, requestedAt])
+  @@index([facilityId, patientId, requestedAt])
+  @@map("procedure_requests")
+}
+
+model ProcedureResource {
+  id          String   @id @db.Uuid
+  facilityId  String   @db.Uuid
+  procedureId String   @db.Uuid
+  /// "Surgeon", "Anaesthetist", "Scrub nurse", … — free text per the manual.
+  role        String
+  staffName   String
+  staffId     String?  @db.Uuid
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+
+  procedure ProcedureRequest @relation(fields: [procedureId], references: [id], onDelete: Cascade)
+
+  @@index([facilityId, procedureId])
+  @@map("procedure_resources")
+}
+
+model ProcedureConsumable {
+  id                  String   @id @db.Uuid
+  facilityId          String   @db.Uuid
+  procedureId         String   @db.Uuid
+  item                String
+  quantity            Int      @default(1)
+  unit                String?
+  /// Consumable stock consumed, where it was issued from the store.
+  consumableRequestId String?  @db.Uuid
+  createdAt           DateTime @default(now()) @db.Timestamptz(6)
+
+  procedure ProcedureRequest @relation(fields: [procedureId], references: [id], onDelete: Cascade)
+
+  @@index([facilityId, procedureId])
+  @@map("procedure_consumables")
+}
+
+model ProcedureMedication {
+  id          String   @id @db.Uuid
+  facilityId  String   @db.Uuid
+  procedureId String   @db.Uuid
+  drug        String
+  dose        String?
+  route       String?
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+
+  procedure ProcedureRequest @relation(fields: [procedureId], references: [id], onDelete: Cascade)
+
+  @@index([facilityId, procedureId])
+  @@map("procedure_medications")
+}
+
+model ProcedureNote {
+  id           String   @id @db.Uuid
+  facilityId   String   @db.Uuid
+  procedureId  String   @db.Uuid
+  /// "Pre-procedure" | "Findings" | "Post-procedure"
+  noteType     String
+  /// The clinician's speciality, shown as a column in the notes list.
+  specialty    String
+  body         String
+  at           DateTime @default(now()) @db.Timestamptz(6)
+  authoredById String?  @db.Uuid
+  createdAt    DateTime @default(now()) @db.Timestamptz(6)
+
+  procedure ProcedureRequest @relation(fields: [procedureId], references: [id], onDelete: Cascade)
+
+  @@index([facilityId, procedureId, at])
+  @@map("procedure_notes")
+}
+
+/// §1.5 gap 2 — `ChecklistItem` was defined but unused. Procedure p8 requires a
+/// pre-operative checklist; this is where it is verified.
+model ProcedureChecklistItem {
+  id           String    @id @db.Uuid
+  facilityId   String    @db.Uuid
+  procedureId  String    @db.Uuid
+  label        String
+  verified     Boolean   @default(false)
+  verifiedById String?   @db.Uuid
+  verifiedAt   DateTime? @db.Timestamptz(6)
+  /// A blocking item must be verified before the procedure may be started.
+  isBlocking   Boolean   @default(true)
+  sortOrder    Int       @default(0)
+  notes        String?
+  createdAt    DateTime  @default(now()) @db.Timestamptz(6)
+
+  procedure ProcedureRequest @relation(fields: [procedureId], references: [id], onDelete: Cascade)
+
+  @@unique([procedureId, label])
+  @@index([facilityId, procedureId])
+  @@map("procedure_checklist_items")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Consumables  (Non Drug Consumable Module.pdf)
+// ───────────────────────────────────────────────────────────────────────────
+
+model ConsumableRequest {
+  id                  String    @id @db.Uuid
+  facilityId          String    @db.Uuid
+  /// `NDC/16/05/0701`
+  consumableRequestId String
+  patientId           String    @db.Uuid
+  clinicId            String?   @db.Uuid
+  requestedById       String?   @db.Uuid
+  item                String
+  /// "Request Item" or "Request Item on Combo".
+  onCombo             Boolean   @default(false)
+  businessUnit        String
+  /// "Open" | "Filled" | "Completed" | "Cancelled"
+  state               String    @default("Open")
+  quantity            Int?
+  batch               String?
+  requestedAt         DateTime  @default(now()) @db.Timestamptz(6)
+  filledAt            DateTime? @db.Timestamptz(6)
+  completedAt         DateTime? @db.Timestamptz(6)
+  cancelledAt         DateTime? @db.Timestamptz(6)
+  cancelReason        String?
+  createdAt           DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt           DateTime  @updatedAt @db.Timestamptz(6)
+
+  facility    Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient     Patient  @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  clinic      Clinic?  @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  requestedBy User?    @relation(fields: [requestedById], references: [id], onDelete: SetNull)
+
+  @@unique([facilityId, consumableRequestId])
+  @@index([facilityId, state, requestedAt])
+  @@index([facilityId, patientId, requestedAt])
+  @@map("consumable_requests")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Billing  (Patients' Billing(1).pdf)
+// ───────────────────────────────────────────────────────────────────────────
+
+/// §1.5 gap 1 — the full seven-category charge model.
+model BillLine {
+  id            String    @id @db.Uuid
+  facilityId    String    @db.Uuid
+  patientId     String    @db.Uuid
+  encounterId   String?   @db.Uuid
+  admissionId   String?   @db.Uuid
+  clinicId      String?   @db.Uuid
+  /// "Lab" | "Procedure" | "Radiology" | "Drug" | "Consumable" | "Nursing" | "Misc"
+  category      String
+  serviceCentre String
+  description   String
+  quantity      Int       @default(1)
+  unitPrice     Decimal   @db.Decimal(18, 2)
+  discount      Decimal   @default(0) @db.Decimal(18, 2)
+  /// Denormalised: quantity × unitPrice − discount. Recomputed on every write.
+  amount        Decimal   @db.Decimal(18, 2)
+  orderedAt     DateTime  @default(now()) @db.Timestamptz(6)
+  /// False while the line sits in the unbilled queue.
+  billed        Boolean   @default(false)
+  billedAt      DateTime? @db.Timestamptz(6)
+  invoiceId     String?   @db.Uuid
+  claimId       String?   @db.Uuid
+  /// The originating order, so the unbilled tab can deep-link to it.
+  sourceType    String?
+  sourceId      String?   @db.Uuid
+  /// Which billing queue tab the line is presented under.
+  tab           String    @default("Unbilled")
+  voidedAt      DateTime? @db.Timestamptz(6)
+  voidReason    String?
+  createdAt     DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt     DateTime  @updatedAt @db.Timestamptz(6)
+
+  facility         Facility          @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient          Patient           @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  clinic           Clinic?           @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  invoice          Invoice?          @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  claim            Claim?            @relation(fields: [claimId], references: [id], onDelete: SetNull)
+  // Reverse links to the order a line was raised for. The foreign key lives on
+  // the order (an order bills at most once), so these are the `many` side.
+  labRequest       LabRequest?
+  imagingRequest   ImagingRequest?
+  prescription     Prescription?
+  procedureRequest ProcedureRequest?
+  medicalReport    MedicalReport?
+  // The originating order (lab, imaging, prescription, procedure, bed charge)
+  // holds the foreign key to this line, so one order bills at most once. There
+  // is deliberately no back-reference per order type here — the line navigates
+  // back through the polymorphic `sourceType`/`sourceId` pair above, which
+  // stays correct when new order types are added.
+  dailyBedCharge   DailyBedCharge[]
+
+  @@unique([facilityId, sourceType, sourceId, category, description])
+  @@index([facilityId, billed, orderedAt])
+  @@index([facilityId, patientId, billed])
+  @@index([facilityId, tab, billed])
+  @@index([facilityId, invoiceId])
+  @@index([facilityId, claimId])
+  @@map("bill_lines")
+}
+
+model Invoice {
+  id             String    @id @db.Uuid
+  facilityId     String    @db.Uuid
+  invoiceNumber  String
+  patientId      String    @db.Uuid
+  /// "Private" | "Insurance"
+  billingProfile String    @default("Private")
+  insurerName    String?
+  policyNumber   String?
+  paCode         String?
+  subtotal       Decimal   @default(0) @db.Decimal(18, 2)
+  discount       Decimal   @default(0) @db.Decimal(18, 2)
+  vat            Decimal   @default(0) @db.Decimal(18, 2)
+  total          Decimal   @default(0) @db.Decimal(18, 2)
+  amountPaid     Decimal   @default(0) @db.Decimal(18, 2)
+  balance        Decimal   @default(0) @db.Decimal(18, 2)
+  /// No `state` column: the contract defines no invoice status, and settlement
+  /// is already fully determined by these numbers plus `voidedAt` —
+  ///   settled = balance = 0        voided = voidedAt IS NOT NULL
+  /// The fabricated "Unpaid" | "Part paid" | "Paid" | "Void" set that used to
+  /// live here is exactly what §0.2 forbids.
+  issuedAt       DateTime  @default(now()) @db.Timestamptz(6)
+  voidedAt       DateTime? @db.Timestamptz(6)
+  voidReason     String?
+  createdAt      DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(6)
+
+  facility  Facility   @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient   Patient    @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  lines     BillLine[]
+  payments  Payment[]
+  /// One invoice can carry several claims (resubmission, or a split by item set).
+  claims    Claim[]
+  writeOffs WriteOff[]
+
+  @@unique([facilityId, invoiceNumber])
+  @@index([facilityId, patientId, issuedAt])
+  @@map("invoices")
+}
+
+model Payment {
+  id            String    @id @db.Uuid
+  facilityId    String    @db.Uuid
+  invoiceId     String    @db.Uuid
+  patientId     String    @db.Uuid
+  amount        Decimal   @db.Decimal(18, 2)
+  /// Cash, card, transfer, POS, insurance settlement.
+  method        String
+  reference     String?
+  receivedById  String?   @db.Uuid
+  receivedAt    DateTime  @default(now()) @db.Timestamptz(6)
+  /// Payments are never edited; a correction is a reversing entry.
+  reversedAt    DateTime? @db.Timestamptz(6)
+  reverseReason String?
+  createdAt     DateTime  @default(now()) @db.Timestamptz(6)
+
+  facility   Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  invoice    Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  receivedBy User?    @relation(fields: [receivedById], references: [id], onDelete: SetNull)
+
+  @@index([facilityId, invoiceId, receivedAt])
+  @@index([facilityId, patientId, receivedAt])
+  @@map("payments")
+}
+
+model Claim {
+  id             String    @id @db.Uuid
+  facilityId     String    @db.Uuid
+  /// `CLM/16/05/0501`
+  claimId        String
+  patientId      String    @db.Uuid
+  invoiceId      String?   @db.Uuid
+  insurerName    String
+  insurerCode    String?
+  policyNumber   String?
+  /// Pre-authorisation code `PA/ZH/884102`.
+  paCode         String?
+  amount         Decimal   @default(0) @db.Decimal(18, 2)
+  approvedAmount Decimal?  @db.Decimal(18, 2)
+  /// "Draft" | "Open" | "Paid" — plus "Rejected" once an insurer declines.
+  state          String    @default("Draft")
+  /// Denormalised count so the claims list renders without a join.
+  lineCount      Int       @default(0)
+  raisedAt       DateTime  @default(now()) @db.Timestamptz(6)
+  submittedAt    DateTime? @db.Timestamptz(6)
+  paidAt         DateTime? @db.Timestamptz(6)
+  rejectedAt     DateTime? @db.Timestamptz(6)
+  rejectedReason String?
+  /// Expected-response window, per REFERRAL/insurer SLA.
+  responseDueAt  DateTime? @db.Timestamptz(6)
+  notes          String?
+  createdAt      DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(6)
+
+  facility Facility   @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient  Patient    @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  invoice  Invoice?   @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  lines    BillLine[]
+
+  @@unique([facilityId, claimId])
+  @@index([facilityId, state, raisedAt])
+  @@index([facilityId, patientId])
+  @@map("claims")
+}
+
+/// Write-offs are privileged (ADR-005 escalation rule): above the configured
+/// threshold they need a second approver, and every one is audited.
+model WriteOff {
+  id                String    @id @db.Uuid
+  facilityId        String    @db.Uuid
+  patientId         String    @db.Uuid
+  invoiceId         String?   @db.Uuid
+  amount            Decimal   @db.Decimal(18, 2)
+  reason            String
+  /// Set when the amount exceeded WRITE_OFF_REQUIRES_APPROVAL_ABOVE.
+  requiresApproval  Boolean   @default(false)
+  requestedById     String?   @db.Uuid
+  requestedAt       DateTime  @default(now()) @db.Timestamptz(6)
+  approvedById      String?   @db.Uuid
+  approvedAt        DateTime? @db.Timestamptz(6)
+  rejectedAt        DateTime? @db.Timestamptz(6)
+  rejectReason      String?
+  /// Break-glass write-off, audited and always notified.
+  emergencyOverride Boolean   @default(false)
+  createdAt         DateTime  @default(now()) @db.Timestamptz(6)
+
+  facility Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient  Patient  @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  invoice  Invoice? @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+
+  @@index([facilityId, requestedAt])
+  @@map("write_offs")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Physiotherapy  (Physiotherapy.pdf)
+// ───────────────────────────────────────────────────────────────────────────
+
+model PhysiotherapySession {
+  id                String    @id @db.Uuid
+  facilityId        String    @db.Uuid
+  /// `PT/16/05/0001`
+  physiotherapyId   String
+  patientId         String    @db.Uuid
+  therapistId       String?   @db.Uuid
+  bookedAt          DateTime  @db.Timestamptz(6)
+  /// Sessions remaining on the purchased package.
+  sessionsAvailable Int       @default(0)
+  sessionsUsed      Int       @default(0)
+  /// Session-by-session notes, JSONB array.
+  sessionNotes      Json      @default("[]")
+  /// Set once the course is complete.
+  dischargedAt      DateTime? @db.Timestamptz(6)
+  outcome           String?
+  notes             String?
+  createdAt         DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime  @updatedAt @db.Timestamptz(6)
+
+  facility  Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient   Patient  @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  therapist User?    @relation(fields: [therapistId], references: [id], onDelete: SetNull)
+
+  @@unique([facilityId, physiotherapyId])
+  @@index([facilityId, patientId])
+  @@index([facilityId, bookedAt])
+  @@map("physiotherapy_sessions")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Antenatal  (Antenatal Module.pdf)
+// ───────────────────────────────────────────────────────────────────────────
+
+model AntenatalEnrollment {
+  id               String    @id @db.Uuid
+  facilityId       String    @db.Uuid
+  patientId        String    @unique @db.Uuid
+  bookedAt         DateTime  @default(now()) @db.Timestamptz(6)
+  /// "Routine" | "Complication"
+  reason           String
+  complicationNote String?
+  obstetricianId   String?   @db.Uuid
+  obstetricianName String
+  /// Last menstrual period.
+  lmp              DateTime? @db.Date
+  /// "Patient" | "Scan" | "Unknown" — the source changes EDD confidence.
+  lmpSource        String    @default("Unknown")
+  /// Expected date of delivery, derived from LMP or the scan.
+  edd              DateTime  @db.Date
+  fatherName       String
+  fatherPhone      String
+  fatherBloodGroup String?
+  gravida          Int?
+  para             Int?
+  miscarriages     Int?
+  packagePlan      String?
+  /// Booking visits, JSONB — the manual records each visit separately.
+  visits           Json      @default("[]")
+  outcomeRecorded  Boolean   @default(false)
+  outcome          String?
+  outcomeAt        DateTime? @db.Timestamptz(6)
+  createdAt        DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt        DateTime  @updatedAt @db.Timestamptz(6)
+
+  facility     Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient      Patient  @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  obstetrician User?    @relation(fields: [obstetricianId], references: [id], onDelete: SetNull)
+
+  @@index([facilityId, bookedAt])
+  @@index([facilityId, edd])
+  @@map("antenatal_enrollments")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Fetal monitoring / CTG
+// ───────────────────────────────────────────────────────────────────────────
+
+model FetalMonitoringRecord {
+  id                   String    @id @db.Uuid
+  facilityId           String    @db.Uuid
+  /// `FM/16/05/0001`
+  fetalMonitoringId    String
+  patientId            String    @db.Uuid
+  /// The recording clinician. A plain uuid with no `User` relation — the wire
+  /// renders the denormalised name below, the same shape as laboratory's
+  /// `specimenTakenById`.
+  recordedById         String?   @db.Uuid
+  recordedByName       String
+  recordedAt           DateTime  @default(now()) @db.Timestamptz(6)
+  /// "CTG" | "Intermittent auscultation" | "Hand-held Doppler" (free text).
+  method               String
+  /// `@db.Date` — a date, not a timestamp.
+  lmp                  DateTime? @db.Date
+  /// Baseline fetal heart rate, beats per minute.
+  baselineBpm          Int
+  /// Baseline variability amplitude, beats per minute.
+  variabilityAmplitude Int
+  /// Accelerations observed during the trace.
+  accelerations        Int       @default(0)
+  /// True when the trace is sinusoidal; overrides computed detection.
+  sinusoidal           Boolean   @default(false)
+  /// Contractions per 10 minutes, when recorded.
+  contractionFrequency Int?
+  /// The clinician's free-text impression.
+  interpretation       String?
+  /// The raw FHR trace samples, JSONB. No wire home yet.
+  traceSamples         Json      @default("[]")
+  notes                String?
+  createdAt            DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt            DateTime  @updatedAt @db.Timestamptz(6)
+
+  facility      Facility                    @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient       Patient                     @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  decelerations FetalMonitoringDeceleration[]
+
+  @@unique([facilityId, fetalMonitoringId])
+  @@index([facilityId, recordedAt])
+  @@index([facilityId, patientId, recordedAt])
+  @@map("fetal_monitoring_records")
+}
+
+/// One deceleration episode in a CTG trace.
+model FetalMonitoringDeceleration {
+  id              String   @id @db.Uuid
+  facilityId      String   @db.Uuid
+  recordId        String   @db.Uuid
+  /// "Early" | "Variable" | "Late" | "Prolonged".
+  type            String
+  depthBpm        Int
+  durationSeconds Int
+  sequence        Int      @default(0)
+  createdAt       DateTime @default(now()) @db.Timestamptz(6)
+
+  record FetalMonitoringRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
+
+  @@index([facilityId, recordId, sequence])
+  @@map("fetal_monitoring_decelerations")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Medical reports  (Medical Report Module.pdf)
+// ───────────────────────────────────────────────────────────────────────────
+
+model MedicalReport {
+  id                String    @id @db.Uuid
+  facilityId        String    @db.Uuid
+  /// `MR/16/05/0601`
+  reportId          String
+  patientId         String    @db.Uuid
+  clinicId          String?   @db.Uuid
+  requestedById     String?   @db.Uuid
+  businessCentre    String
+  medicalExam       String
+  requestNote       String?
+  referredBy        String?
+  referralCompanyId String?   @db.Uuid
+  /// "Open" | "Approved" | "Cancelled"
+  state             String    @default("Open")
+  requestedAt       DateTime  @default(now()) @db.Timestamptz(6)
+  approvedAt        DateTime? @db.Timestamptz(6)
+  approvedById      String?   @db.Uuid
+  cancelledAt       DateTime? @db.Timestamptz(6)
+  cancelReason      String?
+  /// Released to the patient only when approved.
+  releasedAt        DateTime? @db.Timestamptz(6)
+  billLineId        String?   @unique @db.Uuid
+  createdAt         DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime  @updatedAt @db.Timestamptz(6)
+
+  facility        Facility            @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient         Patient             @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  clinic          Clinic?             @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  requestedBy     User?               @relation(fields: [requestedById], references: [id], onDelete: SetNull)
+  notes           MedicalReportNote[]
+  attachments     Attachment[]
+  referralCompany ReferralCompany?    @relation(fields: [referralCompanyId], references: [id], onDelete: SetNull)
+  billLine        BillLine?           @relation(fields: [billLineId], references: [id], onDelete: SetNull)
+
+  @@unique([facilityId, reportId])
+  @@index([facilityId, state, requestedAt])
+  @@index([facilityId, patientId, requestedAt])
+  @@map("medical_reports")
+}
+
+model MedicalReportNote {
+  id           String   @id @db.Uuid
+  facilityId   String   @db.Uuid
+  reportId     String   @db.Uuid
+  body         String
+  at           DateTime @default(now()) @db.Timestamptz(6)
+  authoredById String?  @db.Uuid
+  createdAt    DateTime @default(now()) @db.Timestamptz(6)
+
+  report MedicalReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([facilityId, reportId, at])
+  @@map("medical_report_notes")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Referrals  (Referral Module.pdf)
+// ───────────────────────────────────────────────────────────────────────────
+
+model ReferralCompany {
+  id            String   @id @db.Uuid
+  facilityId    String   @db.Uuid
+  name          String
+  contactPerson String
+  phone         String
+  email         String
+  address       String?
+  /// Short code used in PA numbers, e.g. "ZH".
+  insurerCode   String?
+  active        Boolean  @default(true)
+  createdAt     DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt     DateTime @updatedAt @db.Timestamptz(6)
+
+  facility       Facility                 @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  referrals      Referral[]
+  medicalReports MedicalReport[]
+  /// Appointments booked against a referral company's referral code.
+  appointments   Appointment[]
+  inboundRecords ExternalReferralImport[]
+
+  @@unique([facilityId, name])
+  @@index([facilityId, active])
+  @@map("referral_companies")
+}
+
+/// An inbound patient referred here by an external company.
+model Referral {
+  id            String    @id @db.Uuid
+  facilityId    String    @db.Uuid
+  companyId     String    @db.Uuid
+  patientId     String?   @db.Uuid
+  referrerName  String
+  phone         String
+  /// Free-text summary as given by the referrer.
+  reason        String?
+  /// The response window the referring company is entitled to.
+  responseDueAt DateTime  @db.Timestamptz(6)
+  respondedAt   DateTime? @db.Timestamptz(6)
+  responseNotes String?
+  createdAt     DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt     DateTime  @updatedAt @db.Timestamptz(6)
+
+  facility Facility        @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  company  ReferralCompany @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  patient  Patient?        @relation(fields: [patientId], references: [id], onDelete: SetNull)
+
+  @@index([facilityId, companyId, createdAt])
+  @@index([facilityId, responseDueAt])
+  @@map("referrals")
+}
+
+/// §1.5 gap 11 — `prescriptions.origin: "External"` implies records arriving
+/// from other facilities; there was no ingestion path. This is it, plus the
+/// idempotent import job and `POST /referrals/import`.
+model ExternalReferralImport {
+  id             String    @id @db.Uuid
+  facilityId     String    @db.Uuid
+  companyId      String?   @db.Uuid
+  /// The referrer's own record identifier. Unique per company, which is what
+  /// makes a replayed batch a no-op rather than a duplicate.
+  externalId     String
+  /// Batch this arrived in, for tracing a failed import.
+  batchId        String    @db.Uuid
+  payload        Json
+  /// Import lifecycle. No vocabulary is documented in any manual or in the
+  /// frontend contract, so this is deliberately left unconstrained and unset
+  /// rather than given a fabricated set (§0.2). The importer stamps it on the
+  /// first transition. See BUILD_STATUS.md "Unguarded columns".
+  status         String?
+  patientId      String?   @db.Uuid
+  prescriptionId String?   @db.Uuid
+  error          String?
+  receivedAt     DateTime  @default(now()) @db.Timestamptz(6)
+  processedAt    DateTime? @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(6)
+
+  facility Facility            @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  company  ReferralCompany?    @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  patient  Patient?            @relation(fields: [patientId], references: [id], onDelete: SetNull)
+  batch    ReferralImportBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+
+  @@unique([facilityId, companyId, externalId])
+  @@index([facilityId, batchId])
+  @@index([facilityId, status])
+  @@map("external_referral_imports")
+}
+
+model ReferralImportBatch {
+  id               String    @id @db.Uuid
+  facilityId       String    @db.Uuid
+  source           String    @default("api")
+  totalRecords     Int       @default(0)
+  processedRecords Int       @default(0)
+  failedRecords    Int       @default(0)
+  skippedRecords   Int       @default(0)
+  /// As `ExternalReferralImport.status`: unconstrained until a vocabulary is
+  /// agreed, and unset by default (§0.2).
+  status           String?
+  error            String?
+  requestedById    String?   @db.Uuid
+  requestedAt      DateTime  @default(now()) @db.Timestamptz(6)
+  completedAt      DateTime? @db.Timestamptz(6)
+
+  facility Facility                 @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  records  ExternalReferralImport[]
+
+  @@index([facilityId, requestedAt])
+  @@map("referral_import_batches")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Files  (ADR-009, §9.6)
+// ───────────────────────────────────────────────────────────────────────────
+
+/// §1.5 gap 16 — attachments were a `string[]` of filenames. This is real
+/// storage metadata; the bytes live behind a `StorageDriver` (local or S3).
+model Attachment {
+  id           String    @id @db.Uuid
+  facilityId   String    @db.Uuid
+  patientId    String?   @db.Uuid
+  uploadedById String?   @db.Uuid
+  /// Which document this belongs to. Polymorphic because several modules attach.
+  ownerType    String
+  ownerId      String    @db.Uuid
+  title        String
+  /// Document category as chosen in the upload form.
+  category     String
+  fileName     String
+  mimeType     String
+  sizeBytes    Int
+  /// "local" | "s3" — which driver holds the bytes.
+  driver       String    @default("local")
+  bucket       String?
+  /// Object key within the bucket or the local tree.
+  key          String
+  checksum     String
+  scanStatus   String    @default("pending")
+  scanDetail   String?
+  createdAt    DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt    DateTime  @updatedAt @db.Timestamptz(6)
+  deletedAt    DateTime? @db.Timestamptz(6)
+
+  facility        Facility           @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient         Patient?           @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  uploadedBy      User?              @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+  imagingRequests ImagingRequest[]
+  procedures      ProcedureRequest[]
+  medicalReports  MedicalReport[]
+
+  @@unique([facilityId, key])
+  @@index([facilityId, ownerType, ownerId])
+  @@index([facilityId, patientId])
+  @@map("attachments")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Identity enums
+//
+//  ADR-003 permits a Prisma enum only where every value is a single identifier
+//  token — no spaces. These are account-level value sets, so they qualify.
+//  Domain statuses ("Open Request", "In progress") stay String + CHECK.
+// ───────────────────────────────────────────────────────────────────────────
+
+enum UserStatus {
+  Pending
+  Active
+  Suspended
+  Disabled
+}
+
+enum TokenPurpose {
+  PasswordReset
+  EmailVerification
+  StaffInvitation
+  MfaEnrollment
+  EmailChange
+}
+
+/// Job names follow `<module>.<verb>` (§4.4).
+enum JobName {
+  LaboratoryTatBreachSweep
+  NursingOverdueTaskSweep
+  NursingVitalsEscalation
+  InpatientDailyBedCharge
+  InpatientExpiredBedAlert
+  BillingUnbilledSweep
+  BillingAgedUnbilledAlert
+  PharmacyExpiryAlert
+  PharmacyLowStockAlert
+  ReferralsStaleResponseAlert
+  ReportingNightlySummary
+  PlatformAuditChainVerify
+  PlatformIdSequenceIntegrity
+  PlatformOutboxDispatch
+  PlatformSessionSweep
+}
