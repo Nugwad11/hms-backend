@@ -10,7 +10,7 @@
  *   RBAC — may THIS USER do this?
  *   RLS  — whose data is THIS?
  */
-import { PERMISSIONS, type Permission } from "../../config/constants.js";
+import { ALL_PERMISSIONS, PERMISSIONS, type Permission } from "../../config/constants.js";
 import { MissingPermissionError } from "./rbac-errors.js";
 
 const P = PERMISSIONS;
@@ -22,20 +22,19 @@ const P = PERMISSIONS;
  * `roles` table; these are only the starting set.
  */
 export const SYSTEM_ROLES = {
-  /** Full administrative control. Does not implicitly grant clinical rights. */
+  /**
+   * Full control over the whole system.
+   *
+   * The administrator is the bootstrap role: it is the only built-in role that
+   * can grant permissions, so it cannot depend on another role to hold a
+   * capability. It therefore receives every permission in the catalogue, and
+   * picks up new ones automatically as `ALL_PERMISSIONS` grows.
+   */
   admin: {
     key: "admin" as const,
     name: "Administrator",
-    description: "Manages users, roles, and facility settings. No clinical access by default.",
-    permissions: [
-      P.ADMIN_MANAGE_USERS,
-      P.ADMIN_MANAGE_ROLES,
-      P.ADMIN_MANAGE_FACILITY,
-      P.ADMIN_VIEW_AUDIT,
-      P.EMERGENCY_OVERRIDE,
-      P.PATIENTS_READ,
-      P.DASHBOARD_READ,
-    ] as Permission[],
+    description: "Full access to every module and setting, including clinical data.",
+    permissions: [...ALL_PERMISSIONS] as Permission[],
   },
 
   /** Consulting clinician: sees patients, charts, and orders investigations. */
