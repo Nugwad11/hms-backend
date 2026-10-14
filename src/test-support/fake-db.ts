@@ -1130,6 +1130,21 @@ export type FakeDepartmentRow = {
   deletedAt: Date | null;
 };
 
+/** A `FeeItem` row (tenant-scoped). `unitPrice` is a decimal on the real client. */
+export type FakeFeeItemRow = {
+  id: string;
+  facilityId: string;
+  code: string;
+  name: string;
+  category: string;
+  groupName: string | null;
+  unitPrice: number;
+  active: boolean;
+  sortOrder: number;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
 /** A `UserCategory` row (tenant-scoped). */
 export type FakeUserCategoryRow = {
   id: string;
@@ -1143,6 +1158,160 @@ export type FakeUserCategoryRow = {
   updatedAt: Date;
   deletedAt: Date | null;
 };
+
+/** An `InventoryItem` row (tenant-scoped). */
+export type FakeInventoryItemRow = {
+  id: string;
+  facilityId: string;
+  code: string;
+  name: string;
+  category: string | null;
+  unit: string;
+  unitCost: number;
+  reorderLevel: number;
+  active: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+/** An `InventoryStore` row (tenant-scoped). */
+export type FakeInventoryStoreRow = {
+  id: string;
+  facilityId: string;
+  code: string;
+  name: string;
+  location: string | null;
+  active: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+/** An `InventorySupplier` row (tenant-scoped). */
+export type FakeInventorySupplierRow = {
+  id: string;
+  facilityId: string;
+  code: string;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  active: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+/** An `InventoryStockLevel` row (tenant-scoped). */
+export type FakeInventoryStockLevelRow = {
+  id: string;
+  facilityId: string;
+  itemId: string;
+  storeId: string;
+  quantity: number;
+  updatedAt: Date;
+};
+
+/** An `InventoryStockMove` row (tenant-scoped, append-only). */
+export type FakeInventoryStockMoveRow = {
+  id: string;
+  facilityId: string;
+  itemId: string;
+  storeId: string;
+  reason: string;
+  quantity: number;
+  balanceAfter: number | null;
+  referenceType: string | null;
+  referenceId: string | null;
+  performedById: string | null;
+  notes: string | null;
+  occurredAt: Date;
+  createdAt: Date;
+};
+
+/** A stock level after its `item` + `store` includes resolve. */
+export type FakeInventoryStockLevelRowWithRelations = FakeInventoryStockLevelRow & {
+  item: FakeInventoryItemRow;
+  store: FakeInventoryStoreRow;
+};
+
+/** A stock move after its `item` + `store` includes resolve. */
+export type FakeInventoryStockMoveRowWithRelations = FakeInventoryStockMoveRow & {
+  item: FakeInventoryItemRow;
+  store: FakeInventoryStoreRow;
+};
+
+/** A `facilities` row (global, extension/RLS-exempt). */
+export type FakeFacilityRow = {
+  id: string;
+  name: string;
+  slug: string;
+  timezone: string;
+  currency: string;
+  active: boolean;
+  settings: Record<string, unknown>;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
+
+/** A `payments` row (scalars plus the two include targets). */
+export type FakePaymentRow = {
+  id: string;
+  facilityId: string;
+  invoiceId: string | null;
+  patientId: string;
+  amount: number;
+  method: string;
+  reference: string | null;
+  receivedById: string | null;
+  receivedAt: Date;
+  reversedAt: Date | null;
+  createdAt: Date;
+} & Record<string, unknown>;
+
+/** A payment after the `invoice` + `patient` includes resolve. */
+export type FakePaymentRowWithRelations = FakePaymentRow & {
+  invoice: { invoiceNumber: string } | null;
+  allocations: FakePaymentAllocationRowWithInvoice[];
+  patient: FakePatientRow;
+};
+
+/** A `payment_allocations` row and the invoice number exposed by payment reads. */
+export type FakePaymentAllocationRow = {
+  id: string;
+  facilityId: string;
+  paymentId: string;
+  invoiceId: string;
+  amount: number;
+  createdAt: Date;
+};
+
+export type FakePaymentAllocationRowWithInvoice = FakePaymentAllocationRow & {
+  invoice: { invoiceNumber: string };
+};
+
+/** A `payment_transactions` row (scalars only). */
+export type FakePaymentTransactionRow = {
+  id: string;
+  facilityId: string;
+  invoiceId: string | null;
+  patientId: string | null;
+  provider: string;
+  providerReference: string;
+  providerTransactionId: string | null;
+  amount: number;
+  currency: string;
+  status: string;
+  authorizationUrl: string | null;
+  accessCode: string | null;
+  channel: string | null;
+  gatewayResponse: string | null;
+  failureReason: string | null;
+  paymentId: string | null;
+  initiatedById: string | null;
+  metadata: unknown;
+  paidAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+} & Record<string, unknown>;
 
 /** A `Role` row (system or facility). */
 export type FakeRoleRow = {
@@ -1251,6 +1420,16 @@ export interface FakeState {
   medicalReportNotes: FakeMedicalReportNoteRow[];
   referrals: FakeReferralRow[];
   departments: FakeDepartmentRow[];
+  feeItems: FakeFeeItemRow[];
+  inventoryItems: FakeInventoryItemRow[];
+  inventoryStores: FakeInventoryStoreRow[];
+  inventorySuppliers: FakeInventorySupplierRow[];
+  inventoryStockLevels: FakeInventoryStockLevelRow[];
+  inventoryStockMoves: FakeInventoryStockMoveRow[];
+  facilities: FakeFacilityRow[];
+  payments: FakePaymentRow[];
+  paymentAllocations: FakePaymentAllocationRow[];
+  paymentTransactions: FakePaymentTransactionRow[];
   userCategories: FakeUserCategoryRow[];
   roles: FakeRoleRow[];
   permissions: FakePermissionRow[];
@@ -1301,6 +1480,16 @@ export interface FakeSeed {
   medicalReports?: readonly FakeMedicalReportRow[];
   medicalReportNotes?: readonly FakeMedicalReportNoteRow[];
   referrals?: readonly FakeReferralRow[];
+  feeItems?: readonly FakeFeeItemRow[];
+  inventoryItems?: readonly FakeInventoryItemRow[];
+  inventoryStores?: readonly FakeInventoryStoreRow[];
+  inventorySuppliers?: readonly FakeInventorySupplierRow[];
+  inventoryStockLevels?: readonly FakeInventoryStockLevelRow[];
+  inventoryStockMoves?: readonly FakeInventoryStockMoveRow[];
+  facilities?: readonly FakeFacilityRow[];
+  payments?: readonly FakePaymentRow[];
+  paymentAllocations?: readonly FakePaymentAllocationRow[];
+  paymentTransactions?: readonly FakePaymentTransactionRow[];
 }
 
 /* ---------------------------------------------------------------- factories */
@@ -2177,6 +2366,193 @@ export function fakeConsumableRequest(overrides: Partial<FakeConsumableRequestRo
  * A loose `bill_lines` row for the default patient `p-1` at `fac-1`: an
  * unbilled lab charge, not voided, in the "Unbilled" tab.
  */
+/** A `fee_items` row at `fac-1` — the default consultation fee. */
+export function fakeFeeItem(overrides: Partial<FakeFeeItemRow> = {}): FakeFeeItemRow {
+  const at = overrides.createdAt ?? new Date("2016-05-01T09:00:00Z");
+  return {
+    id: "fee-1",
+    facilityId: "fac-1",
+    code: "CONSULT",
+    name: "General consultation",
+    category: "Procedure",
+    groupName: "Consultations",
+    unitPrice: 5000,
+    active: true,
+    sortOrder: 0,
+    createdAt: at,
+    updatedAt: at,
+    ...overrides,
+  };
+}
+
+export function fakeInventoryItem(overrides: Partial<FakeInventoryItemRow> = {}): FakeInventoryItemRow {
+  const at = overrides.createdAt ?? new Date("2016-05-01T09:00:00Z");
+  return {
+    id: "inv-item-1",
+    facilityId: "fac-1",
+    code: "GLOVE-M",
+    name: "Examination gloves (M)",
+    category: "Consumable",
+    unit: "Box",
+    unitCost: 4500,
+    reorderLevel: 10,
+    active: true,
+    createdAt: at,
+    updatedAt: at,
+    ...overrides,
+  };
+}
+
+export function fakeInventoryStore(overrides: Partial<FakeInventoryStoreRow> = {}): FakeInventoryStoreRow {
+  const at = overrides.createdAt ?? new Date("2016-05-01T09:00:00Z");
+  return {
+    id: "inv-store-1",
+    facilityId: "fac-1",
+    code: "MAIN",
+    name: "Main store",
+    location: "Ground floor",
+    active: true,
+    createdAt: at,
+    updatedAt: at,
+    ...overrides,
+  };
+}
+
+export function fakeInventorySupplier(
+  overrides: Partial<FakeInventorySupplierRow> = {},
+): FakeInventorySupplierRow {
+  const at = overrides.createdAt ?? new Date("2016-05-01T09:00:00Z");
+  return {
+    id: "inv-sup-1",
+    facilityId: "fac-1",
+    code: "MEDSUP",
+    name: "MedSupply Ltd",
+    phone: "+2348000000000",
+    email: "sales@medsupply.example",
+    address: "12 Marina Road, Lagos",
+    active: true,
+    createdAt: at,
+    updatedAt: at,
+    ...overrides,
+  };
+}
+
+export function fakeInventoryStockLevel(
+  overrides: Partial<FakeInventoryStockLevelRow> = {},
+): FakeInventoryStockLevelRow {
+  return {
+    id: "inv-level-1",
+    facilityId: "fac-1",
+    itemId: "inv-item-1",
+    storeId: "inv-store-1",
+    quantity: 24,
+    updatedAt: new Date("2016-05-04T08:14:00Z"),
+    ...overrides,
+  };
+}
+
+export function fakeInventoryStockMove(
+  overrides: Partial<FakeInventoryStockMoveRow> = {},
+): FakeInventoryStockMoveRow {
+  const at = overrides.createdAt ?? new Date("2016-05-04T08:14:00Z");
+  return {
+    id: "inv-move-1",
+    facilityId: "fac-1",
+    itemId: "inv-item-1",
+    storeId: "inv-store-1",
+    reason: "Receipt",
+    quantity: 24,
+    balanceAfter: 24,
+    referenceType: null,
+    referenceId: null,
+    performedById: null,
+    notes: null,
+    occurredAt: at,
+    createdAt: at,
+    ...overrides,
+  };
+}
+
+/** A `facilities` row (global). `settings` defaults to a Paystack/test gateway. */
+export function fakeFacilityRow(overrides: Partial<FakeFacilityRow> = {}): FakeFacilityRow {
+  const at = overrides.createdAt ?? new Date("2016-01-01T00:00:00Z");
+  return {
+    id: "fac-1",
+    name: "Meridian General",
+    slug: "meridian-general",
+    timezone: "Africa/Lagos",
+    currency: "NGN",
+    active: true,
+    settings: { payments: { activeProvider: "Paystack", mode: "test" } },
+    createdAt: at,
+    updatedAt: at,
+    ...overrides,
+  };
+}
+
+/** A `payments` row for invoice `inv-1` / patient `p-1` at `fac-1`. */
+export function fakePayment(overrides: Partial<FakePaymentRow> = {}): FakePaymentRow {
+  return {
+    id: "pay-1",
+    facilityId: "fac-1",
+    invoiceId: "inv-1",
+    patientId: "p-1",
+    amount: 50000,
+    method: "Cash",
+    reference: null,
+    receivedById: "u-1",
+    receivedAt: new Date("2016-05-04T11:00:00Z"),
+    reversedAt: null,
+    createdAt: new Date("2016-05-04T11:00:00Z"),
+    ...overrides,
+  };
+}
+
+export function fakePaymentAllocation(
+  overrides: Partial<FakePaymentAllocationRow> = {},
+): FakePaymentAllocationRow {
+  return {
+    id: "payment-allocation-1",
+    facilityId: "fac-1",
+    paymentId: "pay-1",
+    invoiceId: "inv-1",
+    amount: 50000,
+    createdAt: new Date("2016-05-04T11:00:00Z"),
+    ...overrides,
+  };
+}
+
+/** An initiated Paystack `payment_transactions` row for invoice `inv-1`. */
+export function fakePaymentTransaction(
+  overrides: Partial<FakePaymentTransactionRow> = {},
+): FakePaymentTransactionRow {
+  const at = overrides.createdAt ?? new Date("2016-05-04T11:00:00Z");
+  return {
+    id: "ptx-1",
+    facilityId: "fac-1",
+    invoiceId: "inv-1",
+    patientId: "p-1",
+    provider: "Paystack",
+    providerReference: "fac-1_01HZTEST",
+    providerTransactionId: null,
+    amount: 50000,
+    currency: "NGN",
+    status: "Initiated",
+    authorizationUrl: "https://checkout.paystack.com/abc123",
+    accessCode: "abc123",
+    channel: null,
+    gatewayResponse: null,
+    failureReason: null,
+    paymentId: null,
+    initiatedById: "u-1",
+    metadata: null,
+    paidAt: null,
+    createdAt: at,
+    updatedAt: at,
+    ...overrides,
+  };
+}
+
 export function fakeBillLine(overrides: Partial<FakeBillLineRow> = {}): FakeBillLineRow {
   const orderedAt = overrides.orderedAt ?? new Date("2016-05-04T08:14:00Z");
   return {
@@ -2726,11 +3102,54 @@ export interface FakeDb {
       findMany(
         input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
       ): Promise<FakeBillLineRowWithPatient[]>;
+      findFirst(input: { where: Row; include?: Row }): Promise<FakeBillLineRowWithPatient | null>;
+      create(input: { data: Row; include?: Row }): Promise<FakeBillLineRowWithPatient>;
+    };
+    feeItem: {
+      findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeFeeItemRow[]>;
+      findFirst(input: { where: Row }): Promise<FakeFeeItemRow | null>;
+      create(input: { data: Row }): Promise<FakeFeeItemRow>;
+      update(input: { where: { id: string }; data: Row }): Promise<FakeFeeItemRow>;
+      delete(input: { where: { id: string } }): Promise<FakeFeeItemRow>;
+    };
+    inventoryItem: {
+      findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeInventoryItemRow[]>;
+      findFirst(input: { where: Row }): Promise<FakeInventoryItemRow | null>;
+      create(input: { data: Row }): Promise<FakeInventoryItemRow>;
+      update(input: { where: { id: string }; data: Row }): Promise<FakeInventoryItemRow>;
+      delete(input: { where: { id: string } }): Promise<FakeInventoryItemRow>;
+    };
+    inventoryStore: {
+      findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeInventoryStoreRow[]>;
+      findFirst(input: { where: Row }): Promise<FakeInventoryStoreRow | null>;
+      create(input: { data: Row }): Promise<FakeInventoryStoreRow>;
+      update(input: { where: { id: string }; data: Row }): Promise<FakeInventoryStoreRow>;
+      delete(input: { where: { id: string } }): Promise<FakeInventoryStoreRow>;
+    };
+    inventorySupplier: {
+      findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeInventorySupplierRow[]>;
+      findFirst(input: { where: Row }): Promise<FakeInventorySupplierRow | null>;
+      create(input: { data: Row }): Promise<FakeInventorySupplierRow>;
+      update(input: { where: { id: string }; data: Row }): Promise<FakeInventorySupplierRow>;
+      delete(input: { where: { id: string } }): Promise<FakeInventorySupplierRow>;
+    };
+    inventoryStockLevel: {
+      findMany(input: { where?: Row; orderBy?: unknown; include?: Row }): Promise<FakeInventoryStockLevelRowWithRelations[]>;
+      findFirst(input: { where: Row }): Promise<FakeInventoryStockLevelRow | null>;
+      upsert(input: { where: Row; create: Row; update: Row }): Promise<FakeInventoryStockLevelRow>;
+    };
+    inventoryStockMove: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakeInventoryStockMoveRowWithRelations[]>;
+      create(input: { data: Row; include?: Row }): Promise<FakeInventoryStockMoveRowWithRelations>;
     };
     invoice: {
       findMany(
         input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
       ): Promise<FakeInvoiceRowWithPatient[]>;
+      findFirst(input: { where?: Row; include?: Row }): Promise<FakeInvoiceRowWithPatient | null>;
+      update(input: { where: { id: string }; data: Row }): Promise<FakeInvoiceRowWithPatient>;
     };
     claim: {
       findMany(
@@ -2760,6 +3179,25 @@ export interface FakeDb {
     };
     drug: {
       findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeDrugRow[]>;
+    };
+    facility: {
+      findUnique(input: { where: Row; select?: Row }): Promise<Row | null>;
+      update(input: { where: { id: string }; data: Row }): Promise<FakeFacilityRow>;
+    };
+    payment: {
+      findMany(
+        input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
+      ): Promise<FakePaymentRowWithRelations[]>;
+      findFirst(input: { where?: Row; include?: Row }): Promise<FakePaymentRowWithRelations | null>;
+      create(input: { data: Row; include?: Row }): Promise<FakePaymentRowWithRelations>;
+    };
+    paymentAllocation: {
+      create(input: { data: Row }): Promise<FakePaymentAllocationRow>;
+    };
+    paymentTransaction: {
+      create(input: { data: Row }): Promise<FakePaymentTransactionRow>;
+      findFirst(input: { where: Row }): Promise<FakePaymentTransactionRow | null>;
+      update(input: { where: { id: string }; data: Row }): Promise<FakePaymentTransactionRow>;
     };
     $transaction(arg: unknown, options?: unknown): Promise<unknown>;
     $queryRaw(...args: unknown[]): Promise<unknown[]>;
@@ -2816,6 +3254,16 @@ export function createFakeDb(): FakeDb {
     medicalReportNotes: [],
     referrals: [],
     departments: [],
+    feeItems: [],
+    inventoryItems: [],
+    inventoryStores: [],
+    inventorySuppliers: [],
+    inventoryStockLevels: [],
+    inventoryStockMoves: [],
+    facilities: [],
+    payments: [],
+    paymentAllocations: [],
+    paymentTransactions: [],
     userCategories: [],
     roles: [],
     permissions: [],
@@ -3223,6 +3671,60 @@ export function createFakeDb(): FakeDb {
     return { ...row, company };
   }
 
+  /** Attaches the `item` + `store` an inventory stock level embeds on the wire. */
+  function withStockLevelRelations(
+    row: FakeInventoryStockLevelRow,
+  ): FakeInventoryStockLevelRowWithRelations {
+    const item = state.inventoryItems.find((i) => i.id === row.itemId);
+    const store = state.inventoryStores.find((s) => s.id === row.storeId);
+    if (item === undefined) throw new Error(`fake-db: stock level references item ${row.itemId}, not seeded`);
+    if (store === undefined) throw new Error(`fake-db: stock level references store ${row.storeId}, not seeded`);
+    return { ...row, item, store };
+  }
+
+  /** Attaches the `item` + `store` an inventory stock move embeds on the wire. */
+  function withStockMoveRelations(
+    row: FakeInventoryStockMoveRow,
+  ): FakeInventoryStockMoveRowWithRelations {
+    const item = state.inventoryItems.find((i) => i.id === row.itemId);
+    const store = state.inventoryStores.find((s) => s.id === row.storeId);
+    if (item === undefined) throw new Error(`fake-db: stock move references item ${row.itemId}, not seeded`);
+    if (store === undefined) throw new Error(`fake-db: stock move references store ${row.storeId}, not seeded`);
+    return { ...row, item, store };
+  }
+
+  /** Attaches the `invoice` + `patient` a payment embeds on the wire. */
+  function withPaymentRelations(row: FakePaymentRow): FakePaymentRowWithRelations {
+    const invoice =
+      row.invoiceId === null
+        ? null
+        : state.invoices.find((i) => i.id === row.invoiceId) ?? null;
+    const patient = state.patients.find((p) => p.id === row.patientId);
+    if (row.invoiceId !== null && invoice === null) {
+      throw new Error(`fake-db: payment references invoice ${row.invoiceId}, not seeded`);
+    }
+    if (patient === undefined) throw new Error(`fake-db: payment references patient ${row.patientId}, not seeded`);
+    const allocations = state.paymentAllocations
+      .filter((allocation) => allocation.paymentId === row.id)
+      .map((allocation): FakePaymentAllocationRowWithInvoice => {
+        const allocatedInvoice = state.invoices.find(
+          (candidate) => candidate.id === allocation.invoiceId,
+        );
+        if (allocatedInvoice === undefined) {
+          throw new Error(
+            `fake-db: payment allocation references invoice ${allocation.invoiceId}, not seeded`,
+          );
+        }
+        return { ...allocation, invoice: { invoiceNumber: allocatedInvoice.invoiceNumber } };
+      });
+    return {
+      ...row,
+      invoice: invoice === null ? null : { invoiceNumber: invoice.invoiceNumber },
+      allocations,
+      patient,
+    };
+  }
+
   const client: FakeDb["client"] = {
     user: {
       findUnique: ({ where }) => {
@@ -3581,6 +4083,273 @@ export function createFakeDb(): FakeDb {
         const ordered = sortRows(filtered, orderBy) as FakeBillLineRowWithPatient[];
         return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
       },
+      findFirst: ({ where }) => {
+        const row = state.billLines
+          .map((billLine) => withBillLinePatient(billLine))
+          .find((billLine) => matchesWhere(billLine, where));
+        return Promise.resolve(row ?? null);
+      },
+      create: ({ data }) => {
+        const now = new Date();
+        const row: FakeBillLineRow = {
+          id: typeof data["id"] === "string" ? data["id"] : randomUUID(),
+          facilityId: typeof data["facilityId"] === "string" ? data["facilityId"] : "fac-1",
+          patientId: typeof data["patientId"] === "string" ? data["patientId"] : "p-1",
+          encounterId: typeof data["encounterId"] === "string" ? data["encounterId"] : null,
+          admissionId: typeof data["admissionId"] === "string" ? data["admissionId"] : null,
+          clinicId: typeof data["clinicId"] === "string" ? data["clinicId"] : null,
+          category: typeof data["category"] === "string" ? data["category"] : "Misc",
+          serviceCentre:
+            typeof data["serviceCentre"] === "string" ? data["serviceCentre"] : "General",
+          description: typeof data["description"] === "string" ? data["description"] : "",
+          quantity: typeof data["quantity"] === "number" ? data["quantity"] : 1,
+          unitPrice: typeof data["unitPrice"] === "number" ? data["unitPrice"] : 0,
+          discount: typeof data["discount"] === "number" ? data["discount"] : 0,
+          amount: typeof data["amount"] === "number" ? data["amount"] : 0,
+          orderedAt: data["orderedAt"] instanceof Date ? data["orderedAt"] : now,
+          billed: typeof data["billed"] === "boolean" ? data["billed"] : false,
+          billedAt: data["billedAt"] instanceof Date ? data["billedAt"] : null,
+          invoiceId: typeof data["invoiceId"] === "string" ? data["invoiceId"] : null,
+          claimId: typeof data["claimId"] === "string" ? data["claimId"] : null,
+          sourceType: typeof data["sourceType"] === "string" ? data["sourceType"] : null,
+          sourceId: typeof data["sourceId"] === "string" ? data["sourceId"] : null,
+          tab: typeof data["tab"] === "string" ? data["tab"] : "Unbilled",
+          voidedAt: data["voidedAt"] instanceof Date ? data["voidedAt"] : null,
+          voidReason: typeof data["voidReason"] === "string" ? data["voidReason"] : null,
+          createdAt: data["createdAt"] instanceof Date ? data["createdAt"] : now,
+          updatedAt: data["updatedAt"] instanceof Date ? data["updatedAt"] : now,
+        };
+        state.billLines.push(row);
+        return Promise.resolve(withBillLinePatient(row));
+      },
+    },
+    feeItem: {
+      findMany: ({ where = {}, orderBy }) => {
+        const filtered = state.feeItems.filter((f) => matchesWhere(f, where));
+        return Promise.resolve(sortRows(filtered, orderBy) as FakeFeeItemRow[]);
+      },
+      findFirst: ({ where }) => {
+        const row = state.feeItems.find((f) => matchesWhere(f, where));
+        return Promise.resolve(row === undefined ? null : { ...row });
+      },
+      create: ({ data }) => {
+        const now = new Date();
+        const row: FakeFeeItemRow = {
+          id: typeof data["id"] === "string" ? data["id"] : randomUUID(),
+          facilityId: typeof data["facilityId"] === "string" ? data["facilityId"] : "fac-1",
+          code: String(data["code"]),
+          name: String(data["name"]),
+          category: String(data["category"]),
+          groupName: data["groupName"] === undefined ? null : (data["groupName"] as string | null),
+          unitPrice: Number(data["unitPrice"]),
+          active: data["active"] === undefined ? true : Boolean(data["active"]),
+          sortOrder: data["sortOrder"] === undefined ? 0 : Number(data["sortOrder"]),
+          createdAt: (data["createdAt"] as Date | undefined) ?? now,
+          updatedAt: (data["updatedAt"] as Date | undefined) ?? now,
+        };
+        state.feeItems.push(row);
+        return Promise.resolve({ ...row });
+      },
+      update: ({ where, data }) => {
+        const row = state.feeItems.find((f) => f.id === where.id);
+        if (row === undefined) throw new Error("fake-db: feeItem.update matched no row");
+        applyData(row, data);
+        row.updatedAt = new Date();
+        return Promise.resolve({ ...row });
+      },
+      delete: ({ where }) => {
+        const index = state.feeItems.findIndex((f) => f.id === where.id);
+        const removed = index === -1 ? undefined : state.feeItems[index];
+        if (removed === undefined) throw new Error("fake-db: feeItem.delete matched no row");
+        state.feeItems.splice(index, 1);
+        return Promise.resolve({ ...removed });
+      },
+    },
+    inventoryItem: {
+      findMany: ({ where = {}, orderBy }) => {
+        const filtered = state.inventoryItems.filter((i) => matchesWhere(i, where));
+        return Promise.resolve(sortRows(filtered, orderBy) as FakeInventoryItemRow[]);
+      },
+      findFirst: ({ where }) => {
+        const row = state.inventoryItems.find((i) => matchesWhere(i, where));
+        return Promise.resolve(row === undefined ? null : { ...row });
+      },
+      create: ({ data }) => {
+        const now = new Date();
+        const row: FakeInventoryItemRow = {
+          id: typeof data["id"] === "string" ? data["id"] : randomUUID(),
+          facilityId: typeof data["facilityId"] === "string" ? data["facilityId"] : "fac-1",
+          code: String(data["code"]),
+          name: String(data["name"]),
+          category: data["category"] === undefined ? null : (data["category"] as string | null),
+          unit: typeof data["unit"] === "string" ? data["unit"] : "Unit",
+          unitCost: data["unitCost"] === undefined ? 0 : Number(data["unitCost"]),
+          reorderLevel: data["reorderLevel"] === undefined ? 0 : Number(data["reorderLevel"]),
+          active: data["active"] === undefined ? true : Boolean(data["active"]),
+          createdAt: (data["createdAt"] as Date | undefined) ?? now,
+          updatedAt: (data["updatedAt"] as Date | undefined) ?? now,
+        };
+        state.inventoryItems.push(row);
+        return Promise.resolve({ ...row });
+      },
+      update: ({ where, data }) => {
+        const row = state.inventoryItems.find((i) => i.id === where.id);
+        if (row === undefined) throw new Error("fake-db: inventoryItem.update matched no row");
+        applyData(row, data);
+        row.updatedAt = new Date();
+        return Promise.resolve({ ...row });
+      },
+      delete: ({ where }) => {
+        const index = state.inventoryItems.findIndex((i) => i.id === where.id);
+        const removed = index === -1 ? undefined : state.inventoryItems[index];
+        if (removed === undefined) throw new Error("fake-db: inventoryItem.delete matched no row");
+        state.inventoryItems.splice(index, 1);
+        return Promise.resolve({ ...removed });
+      },
+    },
+    inventoryStore: {
+      findMany: ({ where = {}, orderBy }) => {
+        const filtered = state.inventoryStores.filter((s) => matchesWhere(s, where));
+        return Promise.resolve(sortRows(filtered, orderBy) as FakeInventoryStoreRow[]);
+      },
+      findFirst: ({ where }) => {
+        const row = state.inventoryStores.find((s) => matchesWhere(s, where));
+        return Promise.resolve(row === undefined ? null : { ...row });
+      },
+      create: ({ data }) => {
+        const now = new Date();
+        const row: FakeInventoryStoreRow = {
+          id: typeof data["id"] === "string" ? data["id"] : randomUUID(),
+          facilityId: typeof data["facilityId"] === "string" ? data["facilityId"] : "fac-1",
+          code: String(data["code"]),
+          name: String(data["name"]),
+          location: data["location"] === undefined ? null : (data["location"] as string | null),
+          active: data["active"] === undefined ? true : Boolean(data["active"]),
+          createdAt: (data["createdAt"] as Date | undefined) ?? now,
+          updatedAt: (data["updatedAt"] as Date | undefined) ?? now,
+        };
+        state.inventoryStores.push(row);
+        return Promise.resolve({ ...row });
+      },
+      update: ({ where, data }) => {
+        const row = state.inventoryStores.find((s) => s.id === where.id);
+        if (row === undefined) throw new Error("fake-db: inventoryStore.update matched no row");
+        applyData(row, data);
+        row.updatedAt = new Date();
+        return Promise.resolve({ ...row });
+      },
+      delete: ({ where }) => {
+        const index = state.inventoryStores.findIndex((s) => s.id === where.id);
+        const removed = index === -1 ? undefined : state.inventoryStores[index];
+        if (removed === undefined) throw new Error("fake-db: inventoryStore.delete matched no row");
+        state.inventoryStores.splice(index, 1);
+        return Promise.resolve({ ...removed });
+      },
+    },
+    inventorySupplier: {
+      findMany: ({ where = {}, orderBy }) => {
+        const filtered = state.inventorySuppliers.filter((s) => matchesWhere(s, where));
+        return Promise.resolve(sortRows(filtered, orderBy) as FakeInventorySupplierRow[]);
+      },
+      findFirst: ({ where }) => {
+        const row = state.inventorySuppliers.find((s) => matchesWhere(s, where));
+        return Promise.resolve(row === undefined ? null : { ...row });
+      },
+      create: ({ data }) => {
+        const now = new Date();
+        const row: FakeInventorySupplierRow = {
+          id: typeof data["id"] === "string" ? data["id"] : randomUUID(),
+          facilityId: typeof data["facilityId"] === "string" ? data["facilityId"] : "fac-1",
+          code: String(data["code"]),
+          name: String(data["name"]),
+          phone: data["phone"] === undefined ? null : (data["phone"] as string | null),
+          email: data["email"] === undefined ? null : (data["email"] as string | null),
+          address: data["address"] === undefined ? null : (data["address"] as string | null),
+          active: data["active"] === undefined ? true : Boolean(data["active"]),
+          createdAt: (data["createdAt"] as Date | undefined) ?? now,
+          updatedAt: (data["updatedAt"] as Date | undefined) ?? now,
+        };
+        state.inventorySuppliers.push(row);
+        return Promise.resolve({ ...row });
+      },
+      update: ({ where, data }) => {
+        const row = state.inventorySuppliers.find((s) => s.id === where.id);
+        if (row === undefined) throw new Error("fake-db: inventorySupplier.update matched no row");
+        applyData(row, data);
+        row.updatedAt = new Date();
+        return Promise.resolve({ ...row });
+      },
+      delete: ({ where }) => {
+        const index = state.inventorySuppliers.findIndex((s) => s.id === where.id);
+        const removed = index === -1 ? undefined : state.inventorySuppliers[index];
+        if (removed === undefined) throw new Error("fake-db: inventorySupplier.delete matched no row");
+        state.inventorySuppliers.splice(index, 1);
+        return Promise.resolve({ ...removed });
+      },
+    },
+    inventoryStockLevel: {
+      findMany: ({ where = {}, orderBy }) => {
+        const withRelations = state.inventoryStockLevels.map((l) => withStockLevelRelations(l));
+        const filtered = withRelations.filter((l) => matchesWhere(l, where));
+        return Promise.resolve(sortRows(filtered, orderBy) as FakeInventoryStockLevelRowWithRelations[]);
+      },
+      findFirst: ({ where }) => {
+        const row = state.inventoryStockLevels.find((l) => matchesWhere(l, where));
+        return Promise.resolve(row === undefined ? null : { ...row });
+      },
+      upsert: ({ where, create, update }) => {
+        const key = (where["facilityId_itemId_storeId"] ?? {}) as Row;
+        const existing = state.inventoryStockLevels.find(
+          (l) =>
+            l.facilityId === key["facilityId"] &&
+            l.itemId === key["itemId"] &&
+            l.storeId === key["storeId"],
+        );
+        if (existing !== undefined) {
+          applyData(existing, update);
+          existing.updatedAt = new Date();
+          return Promise.resolve({ ...existing });
+        }
+        const row: FakeInventoryStockLevelRow = {
+          id: typeof create["id"] === "string" ? create["id"] : randomUUID(),
+          facilityId: String(create["facilityId"]),
+          itemId: String(create["itemId"]),
+          storeId: String(create["storeId"]),
+          quantity: Number(create["quantity"] ?? 0),
+          updatedAt: new Date(),
+        };
+        state.inventoryStockLevels.push(row);
+        return Promise.resolve({ ...row });
+      },
+    },
+    inventoryStockMove: {
+      create: ({ data }) => {
+        const row: FakeInventoryStockMoveRow = {
+          id: typeof data["id"] === "string" ? data["id"] : randomUUID(),
+          facilityId: typeof data["facilityId"] === "string" ? data["facilityId"] : "fac-1",
+          itemId: String(data["itemId"]),
+          storeId: String(data["storeId"]),
+          reason: String(data["reason"]),
+          quantity: Number(data["quantity"]),
+          balanceAfter: data["balanceAfter"] === undefined ? null : Number(data["balanceAfter"]),
+          referenceType:
+            data["referenceType"] === undefined ? null : (data["referenceType"] as string | null),
+          referenceId: data["referenceId"] === undefined ? null : (data["referenceId"] as string | null),
+          performedById:
+            data["performedById"] === undefined ? null : (data["performedById"] as string | null),
+          notes: data["notes"] === undefined ? null : (data["notes"] as string | null),
+          occurredAt: new Date(data["occurredAt"] as Date | string),
+          createdAt: (data["createdAt"] as Date | undefined) ?? new Date(),
+        };
+        state.inventoryStockMoves.push(row);
+        return Promise.resolve(withStockMoveRelations(row));
+      },
+      findMany: ({ where = {}, orderBy, take }) => {
+        const withRelations = state.inventoryStockMoves.map((m) => withStockMoveRelations(m));
+        const filtered = withRelations.filter((m) => matchesWhere(m, where));
+        const ordered = sortRows(filtered, orderBy) as FakeInventoryStockMoveRowWithRelations[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
     },
     invoice: {
       findMany: ({ where = {}, orderBy, take }) => {
@@ -3588,6 +4357,19 @@ export function createFakeDb(): FakeDb {
         const filtered = withRelations.filter((r) => matchesWhere(r, where));
         const ordered = sortRows(filtered, orderBy) as FakeInvoiceRowWithPatient[];
         return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+      findFirst: ({ where = {} }) => {
+        const row = state.invoices
+          .map((invoice) => withInvoicePatient(invoice))
+          .find((invoice) => matchesWhere(invoice, where));
+        return Promise.resolve(row ?? null);
+      },
+      update: ({ where, data }) => {
+        const row = state.invoices.find((invoice) => invoice.id === where.id);
+        if (row === undefined) throw new Error("fake-db: invoice.update matched no row");
+        applyData(row, data);
+        row.updatedAt = new Date();
+        return Promise.resolve(withInvoicePatient(row));
       },
     },
     claim: {
@@ -3638,6 +4420,117 @@ export function createFakeDb(): FakeDb {
         const filtered = withRelations.filter((r) => matchesWhere(r, where));
         const ordered = sortRows(filtered, orderBy) as FakeReferralRowWithCompany[];
         return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+    },
+    facility: {
+      findUnique: ({ where, select }) => {
+        const row = state.facilities.find((f) => f.id === where["id"]);
+        if (row === undefined) return Promise.resolve(null);
+        if (select === undefined) return Promise.resolve({ ...row });
+        const out: Row = {};
+        for (const key of Object.keys(select)) if (select[key]) out[key] = row[key];
+        return Promise.resolve(out);
+      },
+      update: ({ where, data }) => {
+        const row = state.facilities.find((f) => f.id === where.id);
+        if (!row) throw new Error("fake-db: facility.update matched no row");
+        applyData(row, data);
+        row.updatedAt = new Date();
+        return Promise.resolve({ ...row });
+      },
+    },
+    payment: {
+      findMany: ({ where = {}, orderBy, take }) => {
+        const withRelations = state.payments.map((p) => withPaymentRelations(p));
+        const filtered = withRelations.filter((p) => matchesWhere(p, where));
+        const ordered = sortRows(filtered, orderBy) as FakePaymentRowWithRelations[];
+        return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+      findFirst: ({ where = {} }) => {
+        const row = state.payments
+          .map((payment) => withPaymentRelations(payment))
+          .find((payment) => matchesWhere(payment, where));
+        return Promise.resolve(row ?? null);
+      },
+      create: ({ data }) => {
+        const row: FakePaymentRow = {
+          id: typeof data["id"] === "string" ? data["id"] : randomUUID(),
+          facilityId: typeof data["facilityId"] === "string" ? data["facilityId"] : "fac-1",
+          invoiceId: typeof data["invoiceId"] === "string" ? data["invoiceId"] : null,
+          patientId: String(data["patientId"]),
+          amount: Number(data["amount"]),
+          method: String(data["method"]),
+          reference: data["reference"] === undefined ? null : (data["reference"] as string | null),
+          receivedById:
+            data["receivedById"] === undefined ? null : (data["receivedById"] as string | null),
+          receivedAt: new Date(data["receivedAt"] as Date | string),
+          reversedAt: null,
+          createdAt: new Date(),
+        };
+        state.payments.push(row);
+        return Promise.resolve(withPaymentRelations(row));
+      },
+    },
+    paymentAllocation: {
+      create: ({ data }) => {
+        const row: FakePaymentAllocationRow = {
+          id: typeof data["id"] === "string" ? data["id"] : randomUUID(),
+          facilityId: typeof data["facilityId"] === "string" ? data["facilityId"] : "fac-1",
+          paymentId: String(data["paymentId"]),
+          invoiceId: String(data["invoiceId"]),
+          amount: Number(data["amount"]),
+          createdAt: (data["createdAt"] as Date | undefined) ?? new Date(),
+        };
+        state.paymentAllocations.push(row);
+        return Promise.resolve({ ...row });
+      },
+    },
+    paymentTransaction: {
+      create: ({ data }) => {
+        const now = new Date();
+        const row: FakePaymentTransactionRow = {
+          id: typeof data["id"] === "string" ? data["id"] : randomUUID(),
+          facilityId: typeof data["facilityId"] === "string" ? data["facilityId"] : "fac-1",
+          invoiceId: data["invoiceId"] === undefined ? null : (data["invoiceId"] as string | null),
+          patientId: data["patientId"] === undefined ? null : (data["patientId"] as string | null),
+          provider: String(data["provider"]),
+          providerReference: String(data["providerReference"]),
+          providerTransactionId:
+            data["providerTransactionId"] === undefined
+              ? null
+              : (data["providerTransactionId"] as string | null),
+          amount: Number(data["amount"]),
+          currency: typeof data["currency"] === "string" ? data["currency"] : "NGN",
+          status: String(data["status"]),
+          authorizationUrl:
+            data["authorizationUrl"] === undefined ? null : (data["authorizationUrl"] as string | null),
+          accessCode: data["accessCode"] === undefined ? null : (data["accessCode"] as string | null),
+          channel: data["channel"] === undefined ? null : (data["channel"] as string | null),
+          gatewayResponse:
+            data["gatewayResponse"] === undefined ? null : (data["gatewayResponse"] as string | null),
+          failureReason:
+            data["failureReason"] === undefined ? null : (data["failureReason"] as string | null),
+          paymentId: data["paymentId"] === undefined ? null : (data["paymentId"] as string | null),
+          initiatedById:
+            data["initiatedById"] === undefined ? null : (data["initiatedById"] as string | null),
+          metadata: data["metadata"] ?? null,
+          paidAt: data["paidAt"] === undefined ? null : (data["paidAt"] as Date | null),
+          createdAt: (data["createdAt"] as Date | undefined) ?? now,
+          updatedAt: now,
+        };
+        state.paymentTransactions.push(row);
+        return Promise.resolve({ ...row });
+      },
+      findFirst: ({ where }) => {
+        const row = state.paymentTransactions.find((t) => matchesWhere(t, where));
+        return Promise.resolve(row === undefined ? null : { ...row });
+      },
+      update: ({ where, data }) => {
+        const row = state.paymentTransactions.find((t) => t.id === where.id);
+        if (!row) throw new Error("fake-db: paymentTransaction.update matched no row");
+        applyData(row, data);
+        row.updatedAt = new Date();
+        return Promise.resolve({ ...row });
       },
     },
     $transaction: (arg: unknown) => {
@@ -3700,6 +4593,16 @@ export function createFakeDb(): FakeDb {
       state.medicalReports.length = 0;
       state.medicalReportNotes.length = 0;
       state.referrals.length = 0;
+      state.feeItems.length = 0;
+      state.inventoryItems.length = 0;
+      state.inventoryStores.length = 0;
+      state.inventorySuppliers.length = 0;
+      state.inventoryStockLevels.length = 0;
+      state.inventoryStockMoves.length = 0;
+      state.facilities.length = 0;
+      state.payments.length = 0;
+      state.paymentAllocations.length = 0;
+      state.paymentTransactions.length = 0;
       state.users.push(...(seed.users ?? []));
       state.sessions.push(...(seed.sessions ?? []));
       state.memberships.push(...(seed.memberships ?? []));
@@ -3741,6 +4644,16 @@ export function createFakeDb(): FakeDb {
       state.medicalReports.push(...(seed.medicalReports ?? []));
       state.medicalReportNotes.push(...(seed.medicalReportNotes ?? []));
       state.referrals.push(...(seed.referrals ?? []));
+      state.feeItems.push(...(seed.feeItems ?? []));
+      state.inventoryItems.push(...(seed.inventoryItems ?? []));
+      state.inventoryStores.push(...(seed.inventoryStores ?? []));
+      state.inventorySuppliers.push(...(seed.inventorySuppliers ?? []));
+      state.inventoryStockLevels.push(...(seed.inventoryStockLevels ?? []));
+      state.inventoryStockMoves.push(...(seed.inventoryStockMoves ?? []));
+      state.facilities.push(...(seed.facilities ?? []));
+      state.payments.push(...(seed.payments ?? []));
+      state.paymentAllocations.push(...(seed.paymentAllocations ?? []));
+      state.paymentTransactions.push(...(seed.paymentTransactions ?? []));
     },
   };
 }

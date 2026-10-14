@@ -94,7 +94,10 @@ export const STATUS_CONSTRAINTS = {
 
   // ── Billing ───────────────────────────────────────────────────────────────
   claim_state: [{ table: "claims", column: "state" }],
-  billing_category: [{ table: "bill_lines", column: "category" }],
+  billing_category: [
+    { table: "bill_lines", column: "category" },
+    { table: "fee_items", column: "category" },
+  ],
   /**
    * Guarded on both tables: `patients.billing_profile` is the value the patient
    * registered with, `invoices.billing_profile` is the snapshot taken when the

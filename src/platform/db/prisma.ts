@@ -64,8 +64,16 @@ const TENANT_SCOPED = new Set([
   "BillLine",
   "Invoice",
   "Payment",
+  "PaymentTransaction",
+  "PaymentAllocation",
   "Claim",
   "WriteOff",
+  "FeeItem",
+  "InventoryItem",
+  "InventoryStore",
+  "InventorySupplier",
+  "InventoryStockMove",
+  "InventoryStockLevel",
   "PhysiotherapySession",
   "AntenatalEnrollment",
   "MedicalReport",
@@ -228,10 +236,28 @@ function baseClientOptions() {
       ]
     : [{ emit: "event", level: "error" }];
 
+  const rawUrl = env.DIRECT_DATABASE_URL ?? env.DATABASE_URL;
+  let datasourceUrl = rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.searchParams.has("connection_limit")) {
+      parsed.searchParams.set("connection_limit", String(env.DATABASE_POOL_MAX));
+    }
+    if (!parsed.searchParams.has("pool_timeout")) {
+      parsed.searchParams.set(
+        "pool_timeout",
+        String(Math.max(15, Math.ceil(env.DATABASE_CONNECT_TIMEOUT_MS / 1000))),
+      );
+    }
+    datasourceUrl = parsed.toString();
+  } catch {
+    datasourceUrl = rawUrl;
+  }
+
   return {
     log,
     errorFormat: "minimal" as const,
-    datasourceUrl: env.DIRECT_DATABASE_URL ?? env.DATABASE_URL,
+    datasourceUrl,
   };
 }
 

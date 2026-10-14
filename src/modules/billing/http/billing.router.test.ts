@@ -27,6 +27,7 @@ import {
   db,
   fakeBillLine,
   fakeClaim,
+  fakeFeeItem,
   fakeInvoice,
   fakeMembership,
   fakePatient,
@@ -52,6 +53,9 @@ const PASSWORD = "Meridian!Pass-2026";
 /** Valid UUIDs: `fakeSession` and the token claims require them. */
 const FAC_1 = "11111111-1111-4111-8111-111111111111";
 const SESSION_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const PATIENT_ID = "bbbbbbbb-bbbb-7bbb-8bbb-bbbbbbbbbbbb";
+const FEE_ID = "cccccccc-cccc-7ccc-8ccc-cccccccccccc";
+const SOURCE_ID = "dddddddd-dddd-7ddd-8ddd-dddddddddddd";
 
 /** The three mounted prefixes — the gate table below runs over all of them. */
 const PATHS = ["/api/v1/billing", "/api/v1/invoices", "/api/v1/claims"] as const;
@@ -145,7 +149,7 @@ describe.each(PATHS)("%s", (path) => {
     const { user, session } = seedBilling();
     const bearer = await bearerFor(user, session.id);
 
-    const res = await request(app).post(path).set("Authorization", `Bearer ${bearer}`);
+    const res = await request(app).put(path).set("Authorization", `Bearer ${bearer}`);
 
     expect(res.status).toBe(405);
     expect(res.get("Allow")).toContain("GET");
@@ -215,6 +219,55 @@ describe("GET /billing", () => {
 
     expect(res.status).toBe(200);
     expect(data<Array<{ id: string }>>(res).map((r) => r.id)).toEqual(["bl-1"]);
+  });
+});
+
+describe("POST /billing/charge", () => {
+  it("prices a charge from the active fee catalog and recomputes the total", async () => {
+    const user = staffFor("billing:write");
+    const { session } = login(user);
+    db.state.patients.push(fakePatient({ id: PATIENT_ID, facilityId: FAC_1 }));
+    db.state.feeItems.push(
+      fakeFeeItem({
+        id: FEE_ID,
+        facilityId: FAC_1,
+        name: "Clinic consultation",
+        category: "Procedure",
+        unitPrice: 123.45,
+      }),
+    );
+    const bearer = await bearerFor(user, session.id);
+
+    const response = await request(app)
+      .post("/api/v1/billing/charge")
+      .set("Authorization", `Bearer ${bearer}`)
+      .send({
+        patientId: PATIENT_ID,
+        feeItemId: FEE_ID,
+        quantity: 3,
+        discount: 1.05,
+        serviceCentre: "Outpatient clinic",
+        sourceType: "ClinicOrder",
+        sourceId: SOURCE_ID,
+      });
+
+    expect(response.status).toBe(201);
+    expect(data(response)).toMatchObject({
+      patientEmrId: "EMR/16/05/0001",
+      description: "Clinic consultation",
+      category: "Procedure",
+      amount: 369.3,
+      billed: false,
+    });
+    expect(db.state.billLines).toHaveLength(1);
+    expect(db.state.billLines[0]).toMatchObject({
+      unitPrice: 123.45,
+      quantity: 3,
+      discount: 1.05,
+      amount: 369.3,
+      sourceType: "ClinicOrder",
+      sourceId: SOURCE_ID,
+    });
   });
 });
 

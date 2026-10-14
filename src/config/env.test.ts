@@ -110,6 +110,8 @@ describe("env files on disk", () => {
       "SHADOW_DATABASE_URL",
       "SEED_ADMIN_PASSWORD",
       "SEED_DEMO_PASSWORD",
+      // Allowed browser origins are deployment-specific, like the hostnames in URLs.
+      "CORS_ORIGINS",
     ]);
 
     expect(differing.filter((key) => !mayDiffer.has(key))).toEqual([]);

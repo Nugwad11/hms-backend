@@ -62,7 +62,7 @@ Nothing is under version control: this workspace is not a git repository, so the
 | 7.9 | Pharmacy (read surface) | ✅ done | — | `src/modules/pharmacy` — `GET /api/v1/prescriptions` (behind `pharmacy:read`, plain `{ data }` list, `?patient=` EMR id or UUID, ADR-004) **plus the rest of `/drugs/*`: `GET /api/v1/drugs`**, the active catalogue, co-mounted with directory's `/drugs/batches`. Wire `id` is the `RX/YY/MM/NNNN` business id; a line's `id` is the row UUID (`prescription_lines` has no business id). `substitution` is all-or-nothing (all four columns set); `cost`/`outstandingBill` are `Decimal` → display numbers; optional contract fields omit, never null. Read-only — `pharmacy:write` and the dispense/stock verbs guard nothing yet; filling a prescription and the stock ledger recorded as gaps. 26 tests (16 service + 10 HTTP); gate green at 32 files / 668 tests — see "The pharmacy module" below. |
 | 7.10 | Procedures (read surface) | ✅ done | — | `src/modules/procedures` — `GET /api/v1/procedures` behind `procedures:read`, plain `{ data }` list, `?patient=` (EMR id or UUID, ADR-004). Wire `id` is the `RQYY/MM/NNNN` business id; six relations in one `include` (patient, resources, consumables, medications, notes, live attachments). `medicationsUsed` composes `drug` / `dose` / `route`; `equipment` has **no schema home** and is omitted (recorded); a note's `id` is the row UUID. Started → Open → closed ordering mirrors the page's stable rank sort. Read-only — `procedures:write`, the pre-op checklist and the bill line guard nothing yet. 18 tests (12 service + 6 HTTP); gate green at 36 files / 701 tests — see "The procedures module" below. |
 | 7.11 | Consumable requests (read surface) | ✅ done | — | `src/modules/consumables` — `GET /api/v1/consumable-requests` behind `consumables:read`, plain `{ data }` list, `?patient=` (EMR id or UUID, ADR-004). Wire `id` is the `NDC/YY/MM/NNNN` business id; `state` passes through verbatim; `quantity` / `batch` / `cancelReason` omit when null. No page order exists (the mock array is unordered), so `requestedAt DESC, id DESC` is used and the divergence recorded. Read-only — `consumables:write`, filling and the stock move guard nothing yet. 15 tests (9 service + 6 HTTP); gate green at 36 files / 701 tests — see "The consumables module" below. |
-| 7.12 | Billing (read surface) | ✅ done | — | `src/modules/billing` — three read-only paths behind `billing:read`, plain `{ data }` lists, all accepting `?patient=` (EMR id or UUID, ADR-004): `GET /api/v1/billing` (charge queues, `?tab=` over the eight `BILLING_TABS`), `GET /api/v1/invoices` (`?billingProfile=`), `GET /api/v1/claims`. `/billing` serves the seven-category `BillLine` contract plus §1.2's `patientEmrId` / `patientName`; wire `id` is the row UUID (no business id, §1.6). `/claims` maps the exact `Claim` contract (`id`=`claimId`, `insurer`=`insurerName`, `lines`=`lineCount`, `paidAt`/`paCode` omit when absent), `state` verbatim (incl. `"Rejected"`). `/invoices` has **no frontend type**, so it serves the real Prisma row shape (`id`=`invoiceNumber`, nullable columns kept `null`; no invoice ID series registered). Read-only — payments, invoice generation and claim submission guard nothing yet. 37 tests (19 service + 18 HTTP); gate green at 38 files / 738 tests — see "The billing module" below. |
+| 7.12 | Billing (read surface) | ✅ done | — | `src/modules/billing` — read lists at `/billing`, `/invoices`, `/claims`; task 10.12 write paths add charge creation, invoice generation, claims Draft→Open→Paid, and approved write-offs. Receipts at `/payments` support multi-invoice allocations and Paystack/Moniepoint webhooks. Schema change is migration `0007_payment_allocations`. |
 | 7.13 | Physiotherapy (read surface) | ✅ done | — | `src/modules/physiotherapy` — `GET /api/v1/physiotherapy` behind `physiotherapy:read`, plain `{ data }` list, `?patient=` (EMR id or UUID, ADR-004). Wire `id` is the `PT/YY/MM/NNNN` business id; `notes` omits when null. Ordering `physiotherapyId ASC, id ASC` (registration order — the page partitions upcoming/past itself, so no `?state=`). Read-only — `physiotherapy:write` guards nothing yet; session recording, package decrement and discharge recorded as gaps. 12 tests (6 service + 6 HTTP); gate green at 40 files / 750 tests — see "The physiotherapy, antenatal, medical-reports and referrals modules" below. |
 | 7.14 | Antenatal (read surface) | ✅ done | — | `src/modules/antenatal` — `GET /api/v1/antenatal` behind `antenatal:read`, plain `{ data }` list, `?patient=` (EMR id or UUID, ADR-004). The contract carries **no `id`** — the row UUID never crosses the wire. `lmp` / `edd` are `@db.Date` and serialise `YYYY-MM-DD`; `obstetrician` is the denormalised `obstetricianName`; optional fields omit, never null. Ordering `bookedAt DESC, id DESC`. Read-only — `antenatal:write` guards nothing yet; booking, visits and outcome recorded as gaps. 13 tests (7 service + 6 HTTP); gate green at 42 files / 763 tests — see below. |
 | 7.15 | Medical reports (read surface) | ✅ done | — | `src/modules/medical-reports` — `GET /api/v1/medical-reports` behind `medical_reports:read`, plain `{ data }` list, `?patient=` (EMR id or UUID, ADR-004). Wire `id` is the `MR/YY/MM/NNNN` business id; `referralCompany` is the resolved relation's `name` (distinct from the free-text `referredBy`); the nested `notes[]` carry row-UUID ids and `at` ascending, omitted when empty. Ordering `requestedAt DESC, id DESC` (the mock array is unordered — divergence recorded). Read-only — no `medical_reports:write` permission exists yet; approve / note / release recorded as gaps. 14 tests (8 service + 6 HTTP); gate green at 44 files / 777 tests — see below. |
@@ -965,20 +965,38 @@ so no server-side `?state=` / `?billed=` exists.
 | `?patient=` accepts an EMR id or a patient UUID on all three | ADR-004; the EMR branch demands `patient.deletedAt: null`, the UUID branch filters `patientId`. `.strip()` tolerates unknown query keys. |
 | `?billingProfile=` on `/invoices` only | The guarded `"Private" \| "Insurance"` vocabulary from `BILLING_PROFILES`. |
 
-### Write-path gaps recorded
+### Task 10.12 write paths
 
-Read-only by design — a `POST` answers **405 + `Allow: GET`** (asserted on all three
-paths).
+The billing write-path now has transactional handlers for `POST /billing/charge`,
+`POST /invoices`, `POST /payments`, `POST /claims`, claim submit/payment, and
+`POST /write-offs` with second-person approval/rejection above the configured
+threshold. Charge amounts are recomputed from the active facility `FeeItem` price
+in integer cents; duplicate source orders are rejected, and invoices/claims only
+attach live unbilled/unclaimed lines. Receipt allocations are explicit rows in
+`PaymentAllocation`, migrated from historical single-invoice payments and covered
+by tenant RLS. Existing single-invoice payment requests remain compatible.
 
-- `billing:write` (and the `billing:pay` / `billing:invoice` verbs, if any) guard
-  nothing yet. Recording a payment writes the `Payment` row **and** the invoice's
-  `amountPaid` / `balance` **together**; generating an invoice writes the `Invoice`
-  from unbilled `BillLine`s and flips `billed`; submitting a claim writes the
-  `Claim` and its lines. A half-wired verb is worse than an absent one.
-- `Payment` is read by nothing today; the payments list lands with the Billing
-  write flow.
-- `bill_lines.tab` has no guarded vocabulary (`billing_tab` is unregistered), so
-  the write flow will need the registry entry before it can constrain the column.
+The public `/payments/gateway/webhook/:provider` is mounted outside bearer
+authentication and matches raw-body HMAC signatures, transaction provider,
+amount and currency before settlement. The facility's settings JSON stores the
+active provider only; provider credentials remain deployment secrets.
+
+`POST /billing/charge` takes a fee item and explicit source metadata; order-domain
+services remain responsible for invoking it in their own atomic order workflows
+as those write modules are implemented. Invoice business IDs remain opaque
+`INV-<UUID>` values because §1.6 defines no invoice series.
+
+### Task 10.10 unified inventory and fee catalogue
+
+The facility-scoped `FeeItem` catalogue is exposed at `/fees` and supplies the
+price/category used by `/billing/charge`; the dashboard presents its category
+and clinic-group breakdown. The unified `/inventory` module exposes items,
+stores, suppliers, on-hand levels and an append-only stock-move ledger, separate
+from pharmacy's FEFO `DrugBatch` workflow. Migration `0006_fees_payments_inventory`
+adds these models and their tenant policies; `0007_payment_allocations` adds
+multi-invoice receipt allocations. Payment route and gateway adapter tests cover
+manual allocation, provider initiation, signed webhook settlement, amount
+conversion and signature rejection.
 
 ## The physiotherapy, antenatal, medical-reports and referrals modules
 

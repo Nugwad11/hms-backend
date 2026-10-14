@@ -124,3 +124,145 @@ export function findClaims(tx: Tx, where: Prisma.ClaimWhereInput): Promise<Claim
     include: claimInclude,
   });
 }
+
+/* ------------------------------------------------------------ write queries */
+
+export function findPatientForWrite(tx: Tx, facilityId: string, id: string) {
+  return tx.patient.findFirst({
+    where: { id, facilityId, deletedAt: null },
+    select: {
+      id: true,
+      emrId: true,
+      firstName: true,
+      lastName: true,
+      billingProfile: true,
+      insurerName: true,
+      policyNumber: true,
+    },
+  });
+}
+
+export function findFeeItemForWrite(tx: Tx, facilityId: string, id: string) {
+  return tx.feeItem.findFirst({
+    where: { id, facilityId, active: true },
+  });
+}
+
+export function findBillLineBySource(
+  tx: Tx,
+  facilityId: string,
+  sourceType: string,
+  sourceId: string,
+) {
+  return tx.billLine.findFirst({
+    where: { facilityId, sourceType, sourceId, voidedAt: null },
+    select: { id: true },
+  });
+}
+
+export function createBillLine(
+  tx: Tx,
+  data: Prisma.BillLineUncheckedCreateInput,
+): Promise<BillLineRow> {
+  return tx.billLine.create({
+    data,
+    include: billLineInclude,
+  });
+}
+
+export function findBillLinesForWrite(tx: Tx, facilityId: string, ids: string[]) {
+  return tx.billLine.findMany({
+    where: { facilityId, id: { in: ids }, voidedAt: null },
+    select: {
+      id: true,
+      patientId: true,
+      amount: true,
+      billed: true,
+      invoiceId: true,
+      claimId: true,
+    },
+  });
+}
+
+export async function attachBillLinesToInvoice(
+  tx: Tx,
+  facilityId: string,
+  ids: string[],
+  invoiceId: string,
+  billedAt: Date,
+): Promise<number> {
+  const result = await tx.billLine.updateMany({
+    where: { facilityId, id: { in: ids }, billed: false, voidedAt: null },
+    data: { billed: true, billedAt, invoiceId },
+  });
+  return result.count;
+}
+
+export function createInvoice(
+  tx: Tx,
+  data: Prisma.InvoiceUncheckedCreateInput,
+): Promise<InvoiceRow> {
+  return tx.invoice.create({ data, include: invoiceInclude });
+}
+
+export function findInvoiceForWrite(tx: Tx, facilityId: string, id: string) {
+  return tx.invoice.findFirst({
+    where: { id, facilityId },
+    include: { patient: embeddedPatient, lines: { where: { voidedAt: null } } },
+  });
+}
+
+export function createClaim(tx: Tx, data: Prisma.ClaimUncheckedCreateInput): Promise<ClaimRow> {
+  return tx.claim.create({ data, include: claimInclude });
+}
+
+export async function attachBillLinesToClaim(
+  tx: Tx,
+  facilityId: string,
+  ids: string[],
+  claimId: string,
+): Promise<number> {
+  const result = await tx.billLine.updateMany({
+    where: { facilityId, id: { in: ids }, claimId: null, voidedAt: null },
+    data: { claimId },
+  });
+  return result.count;
+}
+
+export function findClaimForWrite(tx: Tx, facilityId: string, id: string) {
+  return tx.claim.findFirst({
+    where: { facilityId, OR: [{ id }, { claimId: id }] },
+  });
+}
+
+export async function updateClaim(
+  tx: Tx,
+  id: string,
+  data: Prisma.ClaimUpdateInput,
+): Promise<void> {
+  await tx.claim.update({ where: { id }, data });
+}
+
+export function createWriteOff(tx: Tx, data: Prisma.WriteOffUncheckedCreateInput) {
+  return tx.writeOff.create({ data });
+}
+
+export function findWriteOff(tx: Tx, facilityId: string, id: string) {
+  return tx.writeOff.findFirst({ where: { facilityId, id } });
+}
+
+export async function updateWriteOff(
+  tx: Tx,
+  id: string,
+  data: Prisma.WriteOffUpdateInput,
+): Promise<void> {
+  await tx.writeOff.update({ where: { id }, data });
+}
+
+export async function updateInvoiceForWriteOff(
+  tx: Tx,
+  id: string,
+  data: { total: number; balance: number },
+): Promise<void> {
+  await tx.invoice.update({ where: { id }, data });
+}

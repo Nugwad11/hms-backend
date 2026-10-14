@@ -95,6 +95,7 @@ model Facility {
   billLines               BillLine[]
   invoices                Invoice[]
   payments                Payment[]
+  paymentAllocations      PaymentAllocation[]
   claims                  Claim[]
   writeOffs               WriteOff[]
   vitalReadings           VitalReading[]
@@ -111,6 +112,16 @@ model Facility {
   externalReferralImports ExternalReferralImport[]
   consents                PatientConsent[]
   attachments             Attachment[]
+
+  // Fee catalogue, online payment gateway transactions, and the unified
+  // inventory subsystem (items, stores, suppliers, ledger and balances).
+  feeItems             FeeItem[]
+  paymentTransactions  PaymentTransaction[]
+  inventoryItems       InventoryItem[]
+  inventoryStores      InventoryStore[]
+  inventorySuppliers   InventorySupplier[]
+  inventoryStockMoves  InventoryStockMove[]
+  inventoryStockLevels InventoryStockLevel[]
 
   @@map("facilities")
 }
@@ -581,6 +592,7 @@ model Patient {
   insurancePolicies      InsurancePolicy[]
   externalImports        ExternalReferralImport[]
   invoices               Invoice[]
+  payments               Payment[]
   writeOffs              WriteOff[]
   referrals              Referral[]
 
@@ -1997,6 +2009,7 @@ model Invoice {
   patient   Patient    @relation(fields: [patientId], references: [id], onDelete: Restrict)
   lines     BillLine[]
   payments  Payment[]
+  paymentAllocations PaymentAllocation[]
   /// One invoice can carry several claims (resubmission, or a split by item set).
   claims    Claim[]
   writeOffs WriteOff[]
@@ -2009,7 +2022,9 @@ model Invoice {
 model Payment {
   id            String    @id @db.Uuid
   facilityId    String    @db.Uuid
-  invoiceId     String    @db.Uuid
+  /// Convenience link retained for single-invoice payments; multi-invoice
+  /// allocation is represented by PaymentAllocation.
+  invoiceId     String?   @db.Uuid
   patientId     String    @db.Uuid
   amount        Decimal   @db.Decimal(18, 2)
   /// Cash, card, transfer, POS, insurance settlement.
@@ -2023,12 +2038,36 @@ model Payment {
   createdAt     DateTime  @default(now()) @db.Timestamptz(6)
 
   facility   Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
-  invoice    Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  patient    Patient  @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  invoice    Invoice? @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   receivedBy User?    @relation(fields: [receivedById], references: [id], onDelete: SetNull)
+  allocations PaymentAllocation[]
+  /// Online gateway transactions that settled into this payment row.
+  gatewayTransactions PaymentTransaction[]
 
   @@index([facilityId, invoiceId, receivedAt])
   @@index([facilityId, patientId, receivedAt])
   @@map("payments")
+}
+
+/// Allocation of a receipt to an invoice. A payment can cover multiple
+/// invoices, while each invoice balance remains denormalised for fast reads.
+model PaymentAllocation {
+  id         String   @id @db.Uuid
+  facilityId String   @db.Uuid
+  paymentId  String   @db.Uuid
+  invoiceId  String   @db.Uuid
+  amount     Decimal  @db.Decimal(18, 2)
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+
+  facility Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  payment  Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  invoice  Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+
+  @@unique([facilityId, paymentId, invoiceId])
+  @@index([facilityId, invoiceId, createdAt])
+  @@index([facilityId, paymentId])
+  @@map("payment_allocations")
 }
 
 model Claim {
@@ -2098,6 +2137,206 @@ model WriteOff {
 
   @@index([facilityId, requestedAt])
   @@map("write_offs")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Fees  (the billable price list billing and the fees page draw from)
+// ───────────────────────────────────────────────────────────────────────────
+
+/// A facility's billable price list. Charges raised through the billing
+/// write-path copy the amount from the relevant fee item, so the price lives in
+/// one place and a change never rewrites an already-issued bill line.
+model FeeItem {
+  id         String   @id @db.Uuid
+  facilityId String   @db.Uuid
+  /// Short stable handle, e.g. `REG-ADULT`, unique within the facility.
+  code       String
+  name       String
+  /// "Lab" | "Procedure" | "Radiology" | "Drug" | "Consumable" | "Nursing" | "Misc"
+  category   String
+  /// Free-text grouping shown on the fees page, e.g. "Consultation", "Ward".
+  groupName  String?
+  unitPrice  Decimal  @db.Decimal(18, 2)
+  active     Boolean  @default(true)
+  /// Display order on the fees page; ties broken by name.
+  sortOrder  Int      @default(0)
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(6)
+
+  facility Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+
+  @@unique([facilityId, code])
+  @@index([facilityId, active, category])
+  @@map("fee_items")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Online payment gateways (Paystack, Moniepoint)
+// ───────────────────────────────────────────────────────────────────────────
+
+/// One attempt to collect an invoice through an online provider.
+///
+/// The manual payment path writes `Payment` directly (and only `Payment`);
+/// this table exists for the asynchronous case, where the provider first hands
+/// back an authorization URL and the money is confirmed later by webhook. On
+/// settlement a `Payment` row is created and linked here, so invoicing, the
+/// ledger and reporting all read the same `Payment` rows regardless of channel.
+model PaymentTransaction {
+  id                    String                   @id @db.Uuid
+  facilityId            String                   @db.Uuid
+  /// The invoice being settled. Nullable so a deposit can be collected before
+  /// an invoice exists; settlement then supplies it.
+  invoiceId             String?                  @db.Uuid
+  patientId             String?                  @db.Uuid
+  provider              PaymentProvider
+  /// The reference we send to the provider and match their callbacks against.
+  /// Unique per facility so a webhook resolves to exactly one attempt.
+  providerReference     String
+  /// The provider's own transaction identifier, once the callback supplies it.
+  providerTransactionId String?
+  amount                Decimal                  @db.Decimal(18, 2)
+  currency              String                   @default("NGN")
+  status                PaymentTransactionStatus @default(Initiated)
+  /// Hosted checkout URL the patient is redirected to.
+  authorizationUrl      String?
+  accessCode            String?
+  channel               String?
+  gatewayResponse       String?
+  failureReason         String?
+  /// The `Payment` row this transaction settled into, once it succeeds.
+  paymentId             String?                  @db.Uuid
+  initiatedById         String?                  @db.Uuid
+  /// Raw provider payload, for dispute resolution. Never rendered.
+  metadata              Json                     @default("{}")
+  paidAt                DateTime?                @db.Timestamptz(6)
+  createdAt             DateTime                 @default(now()) @db.Timestamptz(6)
+  updatedAt             DateTime                 @updatedAt @db.Timestamptz(6)
+
+  facility Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  payment  Payment? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+
+  @@unique([facilityId, providerReference])
+  @@index([facilityId, invoiceId])
+  @@index([facilityId, status, createdAt])
+  @@map("payment_transactions")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Inventory  (unified stock subsystem)
+//
+//  Deliberately separate from pharmacy's `DrugBatch`: drugs carry expiry and a
+//  FEFO dispensing contract that general stores do not. This subsystem tracks
+//  any stocked item (consumables, stationery, equipment parts) across stores.
+// ───────────────────────────────────────────────────────────────────────────
+
+/// A stocked item. Distinct from both `Drug` (pharmacy) and `ProcedureType`.
+model InventoryItem {
+  id           String   @id @db.Uuid
+  facilityId   String   @db.Uuid
+  /// Short stable handle, e.g. `GLV-M`, unique within the facility.
+  code         String
+  name         String
+  category     String?
+  unit         String   @default("Unit")
+  /// Last known purchase cost per unit, used for valuation.
+  unitCost     Decimal  @default(0) @db.Decimal(18, 2)
+  /// Quantity at or below which a low-stock alert fires.
+  reorderLevel Int      @default(0)
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(6)
+
+  facility    Facility              @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  stockLevels InventoryStockLevel[]
+  stockMoves  InventoryStockMove[]
+
+  @@unique([facilityId, code])
+  @@index([facilityId, active, category])
+  @@map("inventory_items")
+}
+
+/// A physical store / stockroom within the facility.
+model InventoryStore {
+  id         String   @id @db.Uuid
+  facilityId String   @db.Uuid
+  code       String
+  name       String
+  location   String?
+  active     Boolean  @default(true)
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(6)
+
+  facility    Facility              @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  stockLevels InventoryStockLevel[]
+  stockMoves  InventoryStockMove[]
+
+  @@unique([facilityId, code])
+  @@index([facilityId, active])
+  @@map("inventory_stores")
+}
+
+model InventorySupplier {
+  id         String   @id @db.Uuid
+  facilityId String   @db.Uuid
+  code       String
+  name       String
+  phone      String?
+  email      String?
+  address    String?
+  active     Boolean  @default(true)
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(6)
+
+  facility Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+
+  @@unique([facilityId, code])
+  @@index([facilityId, active])
+  @@map("inventory_suppliers")
+}
+
+/// Append-only stock ledger. `quantity` is signed: in positive, out negative.
+/// `reason` is free text by contract, mirroring `drug_stock_moves.reason`.
+model InventoryStockMove {
+  id            String   @id @db.Uuid
+  facilityId    String   @db.Uuid
+  itemId        String   @db.Uuid
+  storeId       String   @db.Uuid
+  /// "receipt" | "issue" | "transfer" | "adjustment" | "return" | "write_off"
+  reason        String
+  quantity      Int
+  balanceAfter  Int?
+  referenceType String?
+  referenceId   String?  @db.Uuid
+  performedById String?  @db.Uuid
+  notes         String?
+  occurredAt    DateTime @default(now()) @db.Timestamptz(6)
+  createdAt     DateTime @default(now()) @db.Timestamptz(6)
+
+  facility Facility       @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  item     InventoryItem  @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  store    InventoryStore @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([facilityId, itemId, occurredAt])
+  @@index([facilityId, storeId, occurredAt])
+  @@map("inventory_stock_moves")
+}
+
+/// Current on-hand quantity per item per store, kept in step with the ledger.
+model InventoryStockLevel {
+  id         String   @id @db.Uuid
+  facilityId String   @db.Uuid
+  itemId     String   @db.Uuid
+  storeId    String   @db.Uuid
+  quantity   Int      @default(0)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(6)
+
+  facility Facility       @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  item     InventoryItem  @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  store    InventoryStore @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([facilityId, itemId, storeId])
+  @@index([facilityId, storeId])
+  @@map("inventory_stock_levels")
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -2485,6 +2724,27 @@ enum TokenPurpose {
   StaffInvitation
   MfaEnrollment
   EmailChange
+}
+
+/// Online payment providers. Infrastructure value sets (single identifier
+/// tokens), so ADR-003 permits Prisma enums rather than String + CHECK.
+enum PaymentProvider {
+  Paystack
+  Moniepoint
+}
+
+/// Lifecycle of an online gateway collection attempt.
+enum PaymentTransactionStatus {
+  /// Created; waiting for the patient to reach the hosted checkout.
+  Initiated
+  /// The provider has accepted the charge and it is in flight.
+  Pending
+  /// Funds confirmed; a `Payment` row has been written.
+  Succeeded
+  /// The provider declined or the charge errored.
+  Failed
+  /// Expired or cancelled before payment.
+  Abandoned
 }
 
 /// Job names follow `<module>.<verb>` (§4.4).

@@ -33,7 +33,7 @@ export interface TransactionOptions {
   readOnly?: boolean;
 }
 
-const RETRYABLE = new Set(["40001", "40P01"]);
+const RETRYABLE = new Set(["40001", "40P01", "P2028", "P2024"]);
 const DEFAULT_MAX_ATTEMPTS = 3;
 
 /**
@@ -92,7 +92,9 @@ export async function withTenantTransaction<T>(
         },
         {
           timeout: options.timeoutMs ?? env.DATABASE_STATEMENT_TIMEOUT_MS,
-          maxWait: options.maxWaitMs ?? env.DATABASE_LOCK_TIMEOUT_MS,
+          maxWait:
+            options.maxWaitMs ??
+            Math.max(env.DATABASE_LOCK_TIMEOUT_MS, env.DATABASE_STATEMENT_TIMEOUT_MS, 30_000),
           ...(options.isolationLevel ? { isolationLevel: options.isolationLevel } : {}),
         },
       );

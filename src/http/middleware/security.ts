@@ -165,6 +165,21 @@ export const helmetMiddleware: RequestHandler = helmet({
 /* ------------------------------------------------------------- body parsing */
 
 /**
+ * A request carrying the exact bytes the JSON parser read.
+ *
+ * Payment-gateway webhooks sign the raw body, so it is captured once here rather
+ * than re-derived per route. `rawBodyOf` is the only supported way to read it.
+ */
+export interface RequestWithRawBody extends Request {
+  rawBody?: Buffer;
+}
+
+/** The raw request bytes, when the body was JSON and the parser ran. */
+export function rawBodyOf(req: Request): Buffer | undefined {
+  return (req as RequestWithRawBody).rawBody;
+}
+
+/**
  * JSON and form body parsing.
  *
  * `BODY_LIMIT` is a hard ceiling on the request body. The file-upload limit
@@ -180,6 +195,12 @@ export function bodyParsers(): RequestHandler[] {
     // silently handing the handler `{}`, which surfaces as "field is required" for
     // a field the caller believes they sent.
     type: ["application/json", "application/*+json"],
+    // Stash the exact bytes on the request. Payment-gateway webhooks sign the raw
+    // body; re-serialising the parsed object would reorder keys and invalidate a
+    // correct signature. Reading the buffer is cheap and harmless elsewhere.
+    verify: (req, _res, buf) => {
+      (req as RequestWithRawBody).rawBody = Buffer.from(buf);
+    },
   });
   // `extended: false` means the querystring parser is used, which has no nesting
   // concept at all. Accepting `a[b][c][d]…` deeply nested keys is a denial-of-service

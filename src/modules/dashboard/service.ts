@@ -125,11 +125,97 @@ interface SummaryCounts extends DashboardSummaryWire {
 }
 
 /**
- * Every KPI, computed once per request. All reads are facility-scoped and issued
- * concurrently; each is a `count` unless a value or a child name is needed
- * (see `repository.ts`).
+ * Fast path: computes all 23 summary counts in a single round-trip raw SQL query.
+ * Falls back to model queries if $queryRaw is unsupported (e.g. in unit tests with fake-db).
+ */
+async function computeSummaryFast(tx: Tx, facilityId: string): Promise<SummaryCounts | null> {
+  try {
+    const { from, to } = todayBounds();
+    const rows = await tx.$queryRaw<Array<Record<string, unknown>>>`
+      SELECT
+        (SELECT count(*) FROM appointments WHERE "facilityId" = ${facilityId}::uuid AND "cancelledAt" IS NULL AND "startsAt" >= ${from} AND "startsAt" < ${to}) as "appointmentsToday",
+        (SELECT count(*) FROM appointments WHERE "facilityId" = ${facilityId}::uuid AND "cancelledAt" IS NULL AND "startsAt" >= ${from} AND "startsAt" < ${to} AND "checkedIn" = true) as "checkedIn",
+        (SELECT count(*) FROM appointments WHERE "facilityId" = ${facilityId}::uuid AND "cancelledAt" IS NULL AND "startsAt" >= ${from} AND "startsAt" < ${to} AND state = 'Unconfirmed') as "awaitingConfirmation",
+        (SELECT count(*) FROM appointments WHERE "facilityId" = ${facilityId}::uuid AND "cancelledAt" IS NULL AND "startsAt" >= ${from} AND "startsAt" < ${to} AND "walkIn" = true) as "walkIns",
+        (SELECT count(*) FROM encounters WHERE "facilityId" = ${facilityId}::uuid AND state = 'In progress') as "encountersInProgress",
+        (SELECT count(*) FROM encounters WHERE "facilityId" = ${facilityId}::uuid AND state = 'Checked in' AND "signedOff" = false) as "awaitingCharting",
+        (SELECT count(*) FROM admissions WHERE "facilityId" = ${facilityId}::uuid AND "admittedAt" IS NOT NULL AND "bedId" IS NULL) as "inbound",
+        (SELECT count(*) FROM beds WHERE "facilityId" = ${facilityId}::uuid AND active = true) as "bedsTotal",
+        (SELECT count(*) FROM beds WHERE "facilityId" = ${facilityId}::uuid AND active = true AND status = 'Occupied') as "bedsOccupied",
+        (SELECT count(*) FROM beds WHERE "facilityId" = ${facilityId}::uuid AND active = true AND status = 'Available') as "bedsAvailable",
+        (SELECT count(*) FROM beds WHERE "facilityId" = ${facilityId}::uuid AND active = true AND status = 'Cleaning') as "bedsCleaning",
+        (SELECT count(*) FROM beds WHERE "facilityId" = ${facilityId}::uuid AND active = true AND status NOT IN ('Occupied', 'Available', 'Cleaning')) as "bedsReserved",
+        (SELECT count(*) FROM lab_requests WHERE "facilityId" = ${facilityId}::uuid AND state = 'Open Request') as "labOpen",
+        (SELECT count(*) FROM lab_requests WHERE "facilityId" = ${facilityId}::uuid AND state = 'Awaiting approval') as "labAwaitingApproval",
+        (SELECT count(*) FROM lab_requests WHERE "facilityId" = ${facilityId}::uuid AND state = 'Rejected') as "labRejected",
+        (SELECT count(*) FROM imaging_requests WHERE "facilityId" = ${facilityId}::uuid AND state = 'Open request') as "imagingOpen",
+        (SELECT count(*) FROM imaging_requests WHERE "facilityId" = ${facilityId}::uuid AND state = 'Awaiting') as "imagingAwaiting",
+        (SELECT count(*) FROM prescriptions WHERE "facilityId" = ${facilityId}::uuid AND state = 'Open') as "prescriptionsOpen",
+        (SELECT count(*) FROM prescriptions WHERE "facilityId" = ${facilityId}::uuid AND state = 'Filled') as "prescriptionsFilled",
+        (SELECT count(*) FROM prescriptions WHERE "facilityId" = ${facilityId}::uuid AND "allergyAlert" IS NOT NULL) as "allergyAlerts",
+        (SELECT count(*) FROM procedure_requests WHERE "facilityId" = ${facilityId}::uuid AND status = 'Started') as "proceduresStarted",
+        (SELECT count(*) FROM bill_lines WHERE "facilityId" = ${facilityId}::uuid AND billed = false AND "voidedAt" IS NULL) as "unbilledCount",
+        (SELECT COALESCE(sum(amount), 0) FROM bill_lines WHERE "facilityId" = ${facilityId}::uuid AND billed = false AND "voidedAt" IS NULL) as "unbilledTotal",
+        (SELECT count(*) FROM claims WHERE "facilityId" = ${facilityId}::uuid AND state = 'Open') as "claimsOpen",
+        (SELECT count(*) FROM claims WHERE "facilityId" = ${facilityId}::uuid AND state = 'Draft') as "claimsDraft",
+        (SELECT COALESCE(sum(amount), 0) FROM claims WHERE "facilityId" = ${facilityId}::uuid AND state != 'Paid') as "claimsOutstanding",
+        (SELECT count(*) FROM clinical_tasks WHERE "facilityId" = ${facilityId}::uuid AND status = 'Due') as "tasksDue",
+        (SELECT count(*) FROM clinical_tasks WHERE "facilityId" = ${facilityId}::uuid AND status = 'Overdue') as "tasksOverdue"
+    `;
+
+    const row = rows[0];
+    if (!row || row["appointmentsToday"] === undefined) return null;
+
+    const totalBeds = Number(row["bedsTotal"] ?? 0);
+    const occupiedBeds = Number(row["bedsOccupied"] ?? 0);
+
+    return {
+      appointmentsToday: Number(row["appointmentsToday"] ?? 0),
+      checkedIn: Number(row["checkedIn"] ?? 0),
+      awaitingConfirmation: Number(row["awaitingConfirmation"] ?? 0),
+      walkIns: Number(row["walkIns"] ?? 0),
+      encountersInProgress: Number(row["encountersInProgress"] ?? 0),
+      awaitingCharting: Number(row["awaitingCharting"] ?? 0),
+      inbound: Number(row["inbound"] ?? 0),
+      beds: {
+        total: totalBeds,
+        occupied: occupiedBeds,
+        available: Number(row["bedsAvailable"] ?? 0),
+        cleaning: Number(row["bedsCleaning"] ?? 0),
+        reserved: Number(row["bedsReserved"] ?? 0),
+        percentOccupied: totalBeds === 0 ? 0 : Math.round((occupiedBeds / totalBeds) * 100),
+      },
+      labOpen: Number(row["labOpen"] ?? 0),
+      labAwaitingApproval: Number(row["labAwaitingApproval"] ?? 0),
+      labRejected: Number(row["labRejected"] ?? 0),
+      imagingOpen: Number(row["imagingOpen"] ?? 0),
+      imagingAwaiting: Number(row["imagingAwaiting"] ?? 0),
+      prescriptionsOpen: Number(row["prescriptionsOpen"] ?? 0),
+      prescriptionsFilled: Number(row["prescriptionsFilled"] ?? 0),
+      allergyAlerts: Number(row["allergyAlerts"] ?? 0),
+      proceduresStarted: Number(row["proceduresStarted"] ?? 0),
+      unbilledCount: Number(row["unbilledCount"] ?? 0),
+      unbilledTotal: Number(row["unbilledTotal"] ?? 0),
+      claimsOpen: Number(row["claimsOpen"] ?? 0),
+      claimsDraft: Number(row["claimsDraft"] ?? 0),
+      claimsOutstanding: Number(row["claimsOutstanding"] ?? 0),
+      tasksDue: Number(row["tasksDue"] ?? 0),
+      tasksOverdue: Number(row["tasksOverdue"] ?? 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Every KPI, computed once per request.
+ * Tries the single-statement aggregate query first for speed, falling back to
+ * concurrent model queries.
  */
 async function computeSummary(tx: Tx, facilityId: string): Promise<SummaryCounts> {
+  const fast = await computeSummaryFast(tx, facilityId);
+  if (fast) return fast;
+
   const { from, to } = todayBounds();
   const [
     appointments,

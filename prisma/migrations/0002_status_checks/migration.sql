@@ -1,7 +1,7 @@
 -- GENERATED FILE — do not edit by hand.
 -- Source: src/shared/status-registry.ts (values) + status-constraints.ts (columns).
 -- Regenerate: npm run db:generate
--- 36 vocabularies across 37 guarded columns.
+-- 36 vocabularies across 38 guarded columns.
 --
 -- A CHECK evaluates to UNKNOWN for NULL and PostgreSQL treats that as
 -- passing, so nullable columns are guarded without a NOT NULL clause.
@@ -34,6 +34,7 @@ ALTER TABLE "procedure_requests" ADD CONSTRAINT "ck_procedure_requests_billing" 
 ALTER TABLE "consumable_requests" ADD CONSTRAINT "ck_consumable_requests_state" CHECK ("state" IN ('Open', 'Filled', 'Completed', 'Cancelled'));
 ALTER TABLE "claims" ADD CONSTRAINT "ck_claims_state" CHECK ("state" IN ('Draft', 'Open', 'Paid'));
 ALTER TABLE "bill_lines" ADD CONSTRAINT "ck_bill_lines_category" CHECK ("category" IN ('Lab', 'Procedure', 'Radiology', 'Drug', 'Consumable', 'Nursing', 'Misc'));
+ALTER TABLE "fee_items" ADD CONSTRAINT "ck_fee_items_category" CHECK ("category" IN ('Lab', 'Procedure', 'Radiology', 'Drug', 'Consumable', 'Nursing', 'Misc'));
 ALTER TABLE "patients" ADD CONSTRAINT "ck_patients_billingProfile" CHECK ("billingProfile" IN ('Private', 'Insurance'));
 ALTER TABLE "invoices" ADD CONSTRAINT "ck_invoices_billingProfile" CHECK ("billingProfile" IN ('Private', 'Insurance'));
 ALTER TABLE "medical_reports" ADD CONSTRAINT "ck_medical_reports_state" CHECK ("state" IN ('Open', 'Approved', 'Cancelled'));

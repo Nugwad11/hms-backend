@@ -18,6 +18,12 @@ CREATE TYPE "UserStatus" AS ENUM ('Pending', 'Active', 'Suspended', 'Disabled');
 CREATE TYPE "TokenPurpose" AS ENUM ('PasswordReset', 'EmailVerification', 'StaffInvitation', 'MfaEnrollment', 'EmailChange');
 
 -- CreateEnum
+CREATE TYPE "PaymentProvider" AS ENUM ('Paystack', 'Moniepoint');
+
+-- CreateEnum
+CREATE TYPE "PaymentTransactionStatus" AS ENUM ('Initiated', 'Pending', 'Succeeded', 'Failed', 'Abandoned');
+
+-- CreateEnum
 CREATE TYPE "JobName" AS ENUM ('LaboratoryTatBreachSweep', 'NursingOverdueTaskSweep', 'NursingVitalsEscalation', 'InpatientDailyBedCharge', 'InpatientExpiredBedAlert', 'BillingUnbilledSweep', 'BillingAgedUnbilledAlert', 'PharmacyExpiryAlert', 'PharmacyLowStockAlert', 'ReferralsStaleResponseAlert', 'ReportingNightlySummary', 'PlatformAuditChainVerify', 'PlatformIdSequenceIntegrity', 'PlatformOutboxDispatch', 'PlatformSessionSweep');
 
 -- CreateTable
@@ -1298,6 +1304,128 @@ CREATE TABLE "write_offs" (
 );
 
 -- CreateTable
+CREATE TABLE "fee_items" (
+    "id" UUID NOT NULL,
+    "facilityId" UUID NOT NULL,
+    "code" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "category" TEXT NOT NULL,
+    "groupName" TEXT,
+    "unitPrice" DECIMAL(18,2) NOT NULL,
+    "active" BOOLEAN NOT NULL DEFAULT true,
+    "sortOrder" INTEGER NOT NULL DEFAULT 0,
+    "createdAt" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "fee_items_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "payment_transactions" (
+    "id" UUID NOT NULL,
+    "facilityId" UUID NOT NULL,
+    "invoiceId" UUID,
+    "patientId" UUID,
+    "provider" "PaymentProvider" NOT NULL,
+    "providerReference" TEXT NOT NULL,
+    "providerTransactionId" TEXT,
+    "amount" DECIMAL(18,2) NOT NULL,
+    "currency" TEXT NOT NULL DEFAULT 'NGN',
+    "status" "PaymentTransactionStatus" NOT NULL DEFAULT 'Initiated',
+    "authorizationUrl" TEXT,
+    "accessCode" TEXT,
+    "channel" TEXT,
+    "gatewayResponse" TEXT,
+    "failureReason" TEXT,
+    "paymentId" UUID,
+    "initiatedById" UUID,
+    "metadata" JSONB NOT NULL DEFAULT '{}',
+    "paidAt" TIMESTAMPTZ(6),
+    "createdAt" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "payment_transactions_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "inventory_items" (
+    "id" UUID NOT NULL,
+    "facilityId" UUID NOT NULL,
+    "code" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "category" TEXT,
+    "unit" TEXT NOT NULL DEFAULT 'Unit',
+    "unitCost" DECIMAL(18,2) NOT NULL DEFAULT 0,
+    "reorderLevel" INTEGER NOT NULL DEFAULT 0,
+    "active" BOOLEAN NOT NULL DEFAULT true,
+    "createdAt" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "inventory_items_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "inventory_stores" (
+    "id" UUID NOT NULL,
+    "facilityId" UUID NOT NULL,
+    "code" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "location" TEXT,
+    "active" BOOLEAN NOT NULL DEFAULT true,
+    "createdAt" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "inventory_stores_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "inventory_suppliers" (
+    "id" UUID NOT NULL,
+    "facilityId" UUID NOT NULL,
+    "code" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "phone" TEXT,
+    "email" TEXT,
+    "address" TEXT,
+    "active" BOOLEAN NOT NULL DEFAULT true,
+    "createdAt" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "inventory_suppliers_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "inventory_stock_moves" (
+    "id" UUID NOT NULL,
+    "facilityId" UUID NOT NULL,
+    "itemId" UUID NOT NULL,
+    "storeId" UUID NOT NULL,
+    "reason" TEXT NOT NULL,
+    "quantity" INTEGER NOT NULL,
+    "balanceAfter" INTEGER,
+    "referenceType" TEXT,
+    "referenceId" UUID,
+    "performedById" UUID,
+    "notes" TEXT,
+    "occurredAt" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "createdAt" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "inventory_stock_moves_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "inventory_stock_levels" (
+    "id" UUID NOT NULL,
+    "facilityId" UUID NOT NULL,
+    "itemId" UUID NOT NULL,
+    "storeId" UUID NOT NULL,
+    "quantity" INTEGER NOT NULL DEFAULT 0,
+    "updatedAt" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "inventory_stock_levels_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
 CREATE TABLE "physiotherapy_sessions" (
     "id" UUID NOT NULL,
     "facilityId" UUID NOT NULL,
@@ -2017,6 +2145,51 @@ CREATE UNIQUE INDEX "claims_facilityId_claimId_key" ON "claims"("facilityId", "c
 CREATE INDEX "write_offs_facilityId_requestedAt_idx" ON "write_offs"("facilityId", "requestedAt");
 
 -- CreateIndex
+CREATE INDEX "fee_items_facilityId_active_category_idx" ON "fee_items"("facilityId", "active", "category");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "fee_items_facilityId_code_key" ON "fee_items"("facilityId", "code");
+
+-- CreateIndex
+CREATE INDEX "payment_transactions_facilityId_invoiceId_idx" ON "payment_transactions"("facilityId", "invoiceId");
+
+-- CreateIndex
+CREATE INDEX "payment_transactions_facilityId_status_createdAt_idx" ON "payment_transactions"("facilityId", "status", "createdAt");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "payment_transactions_facilityId_providerReference_key" ON "payment_transactions"("facilityId", "providerReference");
+
+-- CreateIndex
+CREATE INDEX "inventory_items_facilityId_active_category_idx" ON "inventory_items"("facilityId", "active", "category");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "inventory_items_facilityId_code_key" ON "inventory_items"("facilityId", "code");
+
+-- CreateIndex
+CREATE INDEX "inventory_stores_facilityId_active_idx" ON "inventory_stores"("facilityId", "active");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "inventory_stores_facilityId_code_key" ON "inventory_stores"("facilityId", "code");
+
+-- CreateIndex
+CREATE INDEX "inventory_suppliers_facilityId_active_idx" ON "inventory_suppliers"("facilityId", "active");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "inventory_suppliers_facilityId_code_key" ON "inventory_suppliers"("facilityId", "code");
+
+-- CreateIndex
+CREATE INDEX "inventory_stock_moves_facilityId_itemId_occurredAt_idx" ON "inventory_stock_moves"("facilityId", "itemId", "occurredAt");
+
+-- CreateIndex
+CREATE INDEX "inventory_stock_moves_facilityId_storeId_occurredAt_idx" ON "inventory_stock_moves"("facilityId", "storeId", "occurredAt");
+
+-- CreateIndex
+CREATE INDEX "inventory_stock_levels_facilityId_storeId_idx" ON "inventory_stock_levels"("facilityId", "storeId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "inventory_stock_levels_facilityId_itemId_storeId_key" ON "inventory_stock_levels"("facilityId", "itemId", "storeId");
+
+-- CreateIndex
 CREATE INDEX "physiotherapy_sessions_facilityId_patientId_idx" ON "physiotherapy_sessions"("facilityId", "patientId");
 
 -- CreateIndex
@@ -2540,6 +2713,42 @@ ALTER TABLE "write_offs" ADD CONSTRAINT "write_offs_patientId_fkey" FOREIGN KEY 
 
 -- AddForeignKey
 ALTER TABLE "write_offs" ADD CONSTRAINT "write_offs_invoiceId_fkey" FOREIGN KEY ("invoiceId") REFERENCES "invoices"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "fee_items" ADD CONSTRAINT "fee_items_facilityId_fkey" FOREIGN KEY ("facilityId") REFERENCES "facilities"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "payment_transactions" ADD CONSTRAINT "payment_transactions_facilityId_fkey" FOREIGN KEY ("facilityId") REFERENCES "facilities"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "payment_transactions" ADD CONSTRAINT "payment_transactions_paymentId_fkey" FOREIGN KEY ("paymentId") REFERENCES "payments"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "inventory_items" ADD CONSTRAINT "inventory_items_facilityId_fkey" FOREIGN KEY ("facilityId") REFERENCES "facilities"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "inventory_stores" ADD CONSTRAINT "inventory_stores_facilityId_fkey" FOREIGN KEY ("facilityId") REFERENCES "facilities"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "inventory_suppliers" ADD CONSTRAINT "inventory_suppliers_facilityId_fkey" FOREIGN KEY ("facilityId") REFERENCES "facilities"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "inventory_stock_moves" ADD CONSTRAINT "inventory_stock_moves_facilityId_fkey" FOREIGN KEY ("facilityId") REFERENCES "facilities"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "inventory_stock_moves" ADD CONSTRAINT "inventory_stock_moves_itemId_fkey" FOREIGN KEY ("itemId") REFERENCES "inventory_items"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "inventory_stock_moves" ADD CONSTRAINT "inventory_stock_moves_storeId_fkey" FOREIGN KEY ("storeId") REFERENCES "inventory_stores"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "inventory_stock_levels" ADD CONSTRAINT "inventory_stock_levels_facilityId_fkey" FOREIGN KEY ("facilityId") REFERENCES "facilities"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "inventory_stock_levels" ADD CONSTRAINT "inventory_stock_levels_itemId_fkey" FOREIGN KEY ("itemId") REFERENCES "inventory_items"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "inventory_stock_levels" ADD CONSTRAINT "inventory_stock_levels_storeId_fkey" FOREIGN KEY ("storeId") REFERENCES "inventory_stores"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "physiotherapy_sessions" ADD CONSTRAINT "physiotherapy_sessions_facilityId_fkey" FOREIGN KEY ("facilityId") REFERENCES "facilities"("id") ON DELETE CASCADE ON UPDATE CASCADE;

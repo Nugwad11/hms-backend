@@ -353,6 +353,22 @@ export const envSchema = z
     WRITE_OFF_REQUIRES_APPROVAL_ABOVE: z.coerce.number().min(0).default(10_000),
     WRITE_OFF_REASON_REQUIRED: booleanish.default(true),
 
+    /* --------------------------------------------- online payment gateways */
+    /**
+     * Master switch for the online gateway endpoints. When false the manual
+     * `POST /payments` path still works; only provider initiate/webhook are off.
+     */
+    PAYMENTS_GATEWAY_ENABLED: booleanish.default(false),
+    /** Default checkout currency, three-letter ISO code. */
+    PAYMENTS_CURRENCY: z.string().length(3).default("NGN"),
+    PAYSTACK_BASE_URL: z.string().url().default("https://api.paystack.co"),
+    PAYSTACK_SECRET_KEY: z.string().optional(),
+    /** Paystack signs webhooks with the account secret, but allow an override. */
+    PAYSTACK_WEBHOOK_SECRET: z.string().optional(),
+    MONIEPOINT_BASE_URL: z.string().url().default("https://api.moniepoint.com"),
+    MONIEPOINT_SECRET_KEY: z.string().optional(),
+    MONIEPOINT_WEBHOOK_SECRET: z.string().optional(),
+
     INVENTORY_LOW_STOCK_THRESHOLD: z.coerce.number().int().min(0).default(20),
     INVENTORY_EXPIRY_ALERT_DAYS: z.coerce.number().int().min(0).default(90),
     INVENTORY_NEAR_EXPIRY_DAYS: z.coerce.number().int().min(0).default(30),
@@ -544,6 +560,10 @@ export const SECRET_KEYS: ReadonlySet<string> = new Set([
   "SEED_DEMO_PASSWORD",
   "REFERRAL_WEBHOOK_SECRET",
   "OTEL_EXPORTER_OTLP_HEADERS",
+  "PAYSTACK_SECRET_KEY",
+  "PAYSTACK_WEBHOOK_SECRET",
+  "MONIEPOINT_SECRET_KEY",
+  "MONIEPOINT_WEBHOOK_SECRET",
 ]);
 
 /**

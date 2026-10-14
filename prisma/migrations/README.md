@@ -4,15 +4,19 @@ Applied in filename order by `prisma migrate deploy`.
 
 | Migration | Origin | Covers |
 |---|---|---|
-| `0001_init` | **generated** from `schema.prisma` | 74 tables (71 models + 3 implicit junctions), 175 indexes, FKs, `citext` + `pg_trgm` |
-| `0002_status_checks` | **generated** from `status-registry.ts` | 37 CHECK constraints over 36 vocabularies |
-| `0003_tenancy_and_guards` | **hand-written** | RLS (61 policies over 63 tenant tables), append-only audit trigger, booking exclusion constraint, partial indexes |
+| `0001_init` | **generated** from `schema.prisma` | 83 tables, 200 indexes, FKs, `citext` + `pg_trgm` |
+| `0002_status_checks` | **generated** from `status-registry.ts` | 38 CHECK constraints over 36 vocabularies |
+| `0003_tenancy_and_guards` | **hand-written** | RLS (70 policies over 74 tenant tables), append-only audit trigger, booking exclusion constraint, partial indexes |
 | `0004_app_role` | **hand-written** | the `hms_app` role — NOBYPASSRLS — plus its grants |
+| `0005_admin_module` | **hand-written** | departments, user categories, membership links, RLS |
+| `0006_fees_payments_inventory` | **hand-written** | `fee_items`, `payment_transactions`, the inventory tables, enums, RLS |
 
 `npm run db:generate` regenerates the two generated files. It is offline and
-idempotent, and it never touches `0003` or `0004` — a schema diff cannot express
-RLS, triggers, roles or exclusion constraints, so those would silently vanish if
-they were generated.
+idempotent, and it never touches `0003`–`0006` — a schema diff cannot express
+RLS, triggers, roles, enums-as-additions or exclusion constraints, so those
+would silently vanish if they were generated. Each hand-written file after
+`0001` is idempotent and guarded, so it is a no-op on a database whose fresh
+replay already created the same shape.
 
 ## Why not `prisma migrate dev`
 
@@ -81,7 +85,7 @@ tests) enforce the same facts and exit non-zero on any failure.
 ### RLS is actually enforced
 
 ```sql
--- 61 policies expected.
+-- 70 policies expected.
 SELECT count(*) FROM pg_policies WHERE schemaname = 'public';
 
 -- Every policy-enabled table must also be FORCEd.
@@ -193,7 +197,7 @@ DELETE FROM audit_logs WHERE sequence = 1;                     -- must raise
 ### Every CHECK constraint exists
 
 ```sql
--- 37 expected.
+-- 38 expected.
 SELECT count(*) FROM pg_constraint WHERE contype = 'c' AND conname LIKE 'ck\_%\_%';
 ```
 

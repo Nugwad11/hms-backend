@@ -1991,6 +1991,17 @@ exclusion constraint**), `PATCH /appointments/:id` (state machine: Unconfirmed�
 `POST /claims` (`Draft→Open→Paid`), `POST /claims/:id/submit`, `POST /write-offs`
 (**approval required above `WRITE_OFF_REQUIRES_APPROVAL_ABOVE`**)
 
+**Fees** — `GET|POST /fees`, `PATCH|DELETE /fees/:id` (facility-scoped `FeeItem`
+catalogue; billing recomputes charge amounts from the active fee price)
+
+**Online payments** — `POST /payments/gateway/initiate`,
+`GET|PUT /payments/gateway/settings` (facility selects one active provider),
+`POST /payments/gateway/webhook/:provider` (public, raw-body HMAC verified)
+
+**Unified inventory** — `/inventory/items`, `/inventory/stores`,
+`/inventory/suppliers`, `/inventory/stock`, `/inventory/moves`; mutations are
+permission-gated and every stock movement appends to the stock ledger.
+
 **Others** — `POST /consumable-requests/:id/fill`, `POST /physiotherapy/sessions`,
 `POST /antenatal/bookings`, `POST /antenatal/bookings/:id/visits`,
 `POST /medical-reports/:id/approve`, `POST /referrals`, `POST /referrals/import`
@@ -2442,9 +2453,9 @@ Every §1.2 read list is live and tested. **All write verbs remain.**
 | **10.7** | Laboratory writes | 7.7, 10.1 | `POST /lab-requests` · specimen (compulsory — `Open Request → Received` is illegal) · `POST /:id/results` **computes `flag` from the reference range** · approve / reject (**reason required**) / cancel; all per §7.3 |
 | **10.8** | Imaging writes | 7.8, 10.1 | capture (**cancellation becomes illegal after this**) · report + attachments · approve / reject |
 | **10.9** | Pharmacy writes | 7.9, 10.10 | `POST /prescriptions` · **fill: allergy gate + FEFO batch pick + stock decrement + bill line** · substitute (**reason required**, `SUBSTITUTION_REASON_REQUIRED`) · dispense · respects `INVENTORY_ALLOW_NEGATIVE_STOCK` |
-| **10.10** | Inventory & stock ledger | 7.9 | `POST /drugs/batches` receive · `POST /drugs/batches/:id/stock-adjust` with reason · `DrugStockMove` row per movement · FEFO ordering · expiry alerts |
+| **10.10** | Inventory & stock ledger | 7.9 | Unified `/inventory` catalogues for items, stores and suppliers · `/inventory/stock` and `/inventory/moves` · every movement updates the on-hand balance and appends an immutable ledger row · keep pharmacy `DrugBatch` FEFO and expiry handling |
 | **10.11** | Procedures writes | 7.10, 10.1 | start / conclude / cancel · `PUT /:id/checklist` (**§1.5 gap #2**) · notes (Pre/Findings/Post) · consumables → stock + bill line · bill-now vs bill-later |
-| **10.12** | Billing engine **(highest risk)** | 10.7, 10.8, 10.9, 10.11, 10.6 | `POST /billing/charge` — one order → **one** `BillLine` via `sourceType`/`sourceId`, `amount = qty × unitPrice − discount` recomputed · `POST /invoices` bill-out · `POST /payments` + allocations · `POST /claims` `Draft→Open→Paid` · **`POST /write-offs` requires approval above `WRITE_OFF_REQUIRES_APPROVAL_ABOVE`, reason always required** |
+| **10.12** | Billing engine **(highest risk)** | 10.7, 10.8, 10.9, 10.11, 10.6 | `FeeItem` catalog and clinic fee breakdown at `/fees`, used by billing prices · `POST /billing/charge` — one order → **one** `BillLine` via `sourceType`/`sourceId`, amount recomputed · `POST /invoices` bill-out · `POST /payments` + allocations · Paystack/Moniepoint initiate + signed webhook with facility-selected gateway · `POST /claims` `Draft→Open→Paid` · **`POST /write-offs` requires approval above `WRITE_OFF_REQUIRES_APPROVAL_ABOVE`, reason always required** |
 | **10.13** | Nursing writes | 7.6, 10.6 | `POST /vital-readings` (**EWS derived, never stored**) · task complete · **`POST /mar/:id/administer` — dose + stock move + bill line in ONE transaction** · withhold · fluid balance · special events |
 | **10.14** | Consumables writes | 7.11, 10.10 | fill → stock move + batch · cancel with reason · `onCombo` handling |
 | **10.15** | Physiotherapy / antenatal / medical reports | 7.13–7.15, 10.1 | physio session record + package decrement · antenatal booking + visits + outcome · medical-report approve / note / release |

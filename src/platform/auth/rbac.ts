@@ -76,6 +76,7 @@ export const SYSTEM_ROLES = {
       P.REPORTS_WRITE,
       P.REFERRALS_READ,
       P.REFERRALS_WRITE,
+      P.INVENTORY_READ,
     ] as Permission[],
   },
 
@@ -122,6 +123,9 @@ export const SYSTEM_ROLES = {
       P.NURSING_READ,
       P.BILLING_READ,
       P.ENCOUNTERS_READ,
+      P.INVENTORY_READ,
+      P.INVENTORY_WRITE,
+      P.INVENTORY_MANAGE_STOCK,
     ] as Permission[],
   },
 
@@ -151,6 +155,7 @@ export const SYSTEM_ROLES = {
       P.BILLING_READ,
       P.BILLING_WRITE,
       P.BILLING_APPROVE_CLAIM,
+      P.BILLING_MANAGE_GATEWAY,
       P.LAB_READ,
       P.IMAGING_READ,
       P.PHARMACY_READ,

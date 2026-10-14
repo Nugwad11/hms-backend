@@ -244,6 +244,13 @@ export const PERMISSIONS = {
   BILLING_WRITE: "billing:write",
   BILLING_WRITE_OFF: "billing:write_off",
   BILLING_APPROVE_CLAIM: "billing:approve_claim",
+  /** Toggling the facility's active online payment gateway. */
+  BILLING_MANAGE_GATEWAY: "billing:manage_gateway",
+
+  /* inventory */
+  INVENTORY_READ: "inventory:read",
+  INVENTORY_WRITE: "inventory:write",
+  INVENTORY_MANAGE_STOCK: "inventory:manage_stock",
 
   /* ancillary */
   ANTENATAL_READ: "antenatal:read",

@@ -60,7 +60,11 @@ import { authRouter } from "../modules/auth/auth.module.js";
 import { patientsRouter } from "../modules/patients/patients.module.js";
 import { appointmentsRouter } from "../modules/appointments/appointments.module.js";
 import { encountersRouter } from "../modules/encounters/encounters.module.js";
-import { admissionsRouter, bedsRouter, wardsRouter } from "../modules/inpatient/inpatient.module.js";
+import {
+  admissionsRouter,
+  bedsRouter,
+  wardsRouter,
+} from "../modules/inpatient/inpatient.module.js";
 import {
   clinicalTasksRouter,
   fluidBalanceRouter,
@@ -81,7 +85,15 @@ import { imagingRouter } from "../modules/imaging/imaging.module.js";
 import { drugsRouter, prescriptionsRouter } from "../modules/pharmacy/pharmacy.module.js";
 import { proceduresRouter } from "../modules/procedures/procedures.module.js";
 import { consumableRequestsRouter } from "../modules/consumables/consumables.module.js";
-import { billingRouter, claimsRouter, invoicesRouter } from "../modules/billing/billing.module.js";
+import {
+  billingRouter,
+  claimsRouter,
+  invoicesRouter,
+  writeOffsRouter,
+} from "../modules/billing/billing.module.js";
+import { feesRouter } from "../modules/fees/fees.module.js";
+import { inventoryRouter } from "../modules/inventory/inventory.module.js";
+import { paymentWebhookRouter, paymentsRouter } from "../modules/payments/payment.module.js";
 import { physiotherapyRouter } from "../modules/physiotherapy/physiotherapy.module.js";
 import { antenatalRouter } from "../modules/antenatal/antenatal.module.js";
 import { medicalReportsRouter } from "../modules/medical-reports/medical-reports.module.js";
@@ -127,6 +139,9 @@ export function rootRouter(): Router {
   // token in the path is the credential and the module lives in the public
   // group. The token is single-use; the accept handler consumes it.
   mount(router, "/invitations", invitationsRouter());
+  // Provider callbacks authenticate themselves with the gateway signature,
+  // not a bearer token. Keep this exact endpoint outside the tenant-auth group.
+  mount(router, "/payments/gateway/webhook", paymentWebhookRouter());
 
   /* -------------------------------------------------------- authenticated API */
 
@@ -159,68 +174,79 @@ export function rootRouter(): Router {
   // `inpatient` co-mounts `/beds`; absorbing the two directory gap routes is
   // the recorded follow-up.
   //
-  mount(authenticated, "/patients",           patientsRouter());
-  mount(authenticated, "/appointments",       appointmentsRouter());
-  mount(authenticated, "/encounters",         encountersRouter());
-  mount(authenticated, "/clinics",            clinicsRouter());
-  mount(authenticated, "/resources",          resourcesRouter());
-  mount(authenticated, "/medical-history",    medicalHistoryRouter());
+  mount(authenticated, "/patients", patientsRouter());
+  mount(authenticated, "/appointments", appointmentsRouter());
+  mount(authenticated, "/encounters", encountersRouter());
+  mount(authenticated, "/clinics", clinicsRouter());
+  mount(authenticated, "/resources", resourcesRouter());
+  mount(authenticated, "/medical-history", medicalHistoryRouter());
   mount(authenticated, "/referral-companies", referralCompaniesRouter());
-  mount(authenticated, "/drugs",              drugBatchesRouter());
+  mount(authenticated, "/drugs", drugBatchesRouter());
   // Pharmacy's drug catalogue is a deliberate co-mount on the same prefix:
   // directory's line above owns `/drugs/batches`, this one owns `GET /drugs`
   // itself — `recordRoutes` merges both registrations, so `Allow` stays
   // correct. Absorbing `/drugs/batches` is the recorded follow-up.
-  mount(authenticated, "/drugs",              drugsRouter());
-  mount(authenticated, "/beds",               bedsOccupancyRouter());
+  mount(authenticated, "/drugs", drugsRouter());
+  mount(authenticated, "/beds", bedsOccupancyRouter());
   // Inpatient's read surface. `/beds` is a deliberate co-mount: the line above
   // owns the `/beds/occupancy` gap endpoint, this one owns `/beds` itself —
   // `recordRoutes` merges both registrations, so `Allow` stays correct.
-  mount(authenticated, "/wards",               wardsRouter());
-  mount(authenticated, "/beds",               bedsRouter());
-  mount(authenticated, "/admissions",         admissionsRouter());
+  mount(authenticated, "/wards", wardsRouter());
+  mount(authenticated, "/beds", bedsRouter());
+  mount(authenticated, "/admissions", admissionsRouter());
   // Nursing's read surface (task 7.6) — five read-only paths, `nursing:read`.
-  mount(authenticated, "/vital-readings",     vitalReadingsRouter());
-  mount(authenticated, "/clinical-tasks",     clinicalTasksRouter());
-  mount(authenticated, "/mar",                marRouter());
-  mount(authenticated, "/fluid-balance",      fluidBalanceRouter());
-  mount(authenticated, "/special-events",     specialEventsRouter());
+  mount(authenticated, "/vital-readings", vitalReadingsRouter());
+  mount(authenticated, "/clinical-tasks", clinicalTasksRouter());
+  mount(authenticated, "/mar", marRouter());
+  mount(authenticated, "/fluid-balance", fluidBalanceRouter());
+  mount(authenticated, "/special-events", specialEventsRouter());
   // Laboratory + imaging read surfaces (tasks 7.7 / 7.8) — one path each,
   // `lab:read` / `imaging:read`, plain `{ data }` lists keyed by `?patient=`.
-  mount(authenticated, "/lab-requests",       laboratoryRouter());
-  mount(authenticated, "/imaging-requests",   imagingRouter());
+  mount(authenticated, "/lab-requests", laboratoryRouter());
+  mount(authenticated, "/imaging-requests", imagingRouter());
   // Pharmacy's read surface (task 7.9) — `/prescriptions` plus the `/drugs`
   // catalogue (co-mounted above with directory's `/drugs/batches`), both
   // `pharmacy:read`, plain `{ data }` lists keyed by `?patient=`.
-  mount(authenticated, "/prescriptions",      prescriptionsRouter());
+  mount(authenticated, "/prescriptions", prescriptionsRouter());
   // Procedures + consumables read surfaces (tasks 7.10 / 7.11) — one path
   // each, `procedures:read` / `consumables:read`, plain `{ data }` lists keyed
   // by `?patient=`.
-  mount(authenticated, "/procedures",         proceduresRouter());
+  mount(authenticated, "/procedures", proceduresRouter());
   mount(authenticated, "/consumable-requests", consumableRequestsRouter());
   // Billing read surface (task 7.12) — three read-only paths, `billing:read`,
   // plain `{ data }` lists. `/billing` serves the charge queues (`?tab=`), and
   // `/invoices` and `/claims` the two ledgers; all three accept `?patient=`.
-  mount(authenticated, "/billing",            billingRouter());
-  mount(authenticated, "/invoices",           invoicesRouter());
-  mount(authenticated, "/claims",             claimsRouter());
+  mount(authenticated, "/billing", billingRouter());
+  mount(authenticated, "/invoices", invoicesRouter());
+  mount(authenticated, "/claims", claimsRouter());
+  mount(authenticated, "/write-offs", writeOffsRouter());
+  // Payments shares its ledger and writes under billing permissions; the
+  // gateway callback above is the only unauthenticated route.
+  mount(authenticated, "/payments", paymentsRouter());
+  // Fees price list (task 10.12) — CRUD over the facility `FeeItem` catalogue
+  // the billing write-path draws from. `GET` is `billing:read`; the mutations are
+  // `billing:write`.
+  mount(authenticated, "/fees", feesRouter());
+  // Inventory (task 10.10) — the item catalogue, stores, suppliers, on-hand
+  // levels and the append-only stock ledger, all under `inventory:*`.
+  mount(authenticated, "/inventory", inventoryRouter());
   // Physiotherapy + antenatal + medical-reports + referrals read surfaces
   // (tasks 7.13 / 7.14 / 7.15 / 7.16) — one path each, `physiotherapy:read` /
   // `antenatal:read` / `medical_reports:read` / `referrals:read`, plain
   // `{ data }` lists. The first three accept `?patient=` (EMR id or UUID,
   // ADR-004); referrals carries no patient identity in the contract.
-  mount(authenticated, "/physiotherapy",      physiotherapyRouter());
-  mount(authenticated, "/antenatal",          antenatalRouter());
-  mount(authenticated, "/medical-reports",    medicalReportsRouter());
-  mount(authenticated, "/referrals",          referralsRouter());
+  mount(authenticated, "/physiotherapy", physiotherapyRouter());
+  mount(authenticated, "/antenatal", antenatalRouter());
+  mount(authenticated, "/medical-reports", medicalReportsRouter());
+  mount(authenticated, "/referrals", referralsRouter());
   // Dashboard + alerts (task 8.x) — the KPI object, the sidebar queue depths
   // and the topbar alert feed; aggregated reads behind `dashboard:read`.
-  mount(authenticated, "/dashboard",          dashboardRouter());
-  mount(authenticated, "/alerts",             alertsRouter());
+  mount(authenticated, "/dashboard", dashboardRouter());
+  mount(authenticated, "/alerts", alertsRouter());
   // Admin (task 7.17) — staff, departments, user categories, roles and
   // permissions. Route-level guards split along `admin:manage_users` and
   // `admin:manage_roles`; the group has already applied `authenticate`.
-  mount(authenticated, "/admin",              adminRouter());
+  mount(authenticated, "/admin", adminRouter());
 
   router.use(authenticated);
 
