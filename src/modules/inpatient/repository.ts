@@ -57,6 +57,23 @@ export interface ConsultantRow {
   lastName: string;
 }
 
+export interface AdmissionBedRow {
+  id: string;
+  wardId: string;
+  status: string;
+  active: boolean;
+  reservedForPatientId: string | null;
+  reservedUntil: Date | null;
+  ward: {
+    active: boolean;
+    consultantId: string | null;
+  };
+}
+
+export interface CreatedAdmissionRow extends AdmissionRow {
+  id: string;
+}
+
 /** The nested bed list: live beds only, in the order the board draws them. */
 const wardInclude = {
   beds: {
@@ -101,4 +118,86 @@ export function findConsultants(tx: Tx, ids: string[]): Promise<ConsultantRow[]>
     where: { id: { in: ids } },
     select: { id: true, title: true, firstName: true, lastName: true },
   });
+}
+
+export function findPatientForAdmission(
+  tx: Tx,
+  facilityId: string,
+  emrId: string,
+): Promise<{ id: string } | null> {
+  return tx.patient.findFirst({
+    where: { facilityId, emrId, deletedAt: null },
+    select: { id: true },
+  });
+}
+
+export function findAdmissionBed(
+  tx: Tx,
+  facilityId: string,
+  bedId: string,
+): Promise<AdmissionBedRow | null> {
+  return tx.bed.findFirst({
+    where: { id: bedId, facilityId },
+    select: {
+      id: true,
+      wardId: true,
+      status: true,
+      active: true,
+      reservedForPatientId: true,
+      reservedUntil: true,
+      ward: { select: { active: true, consultantId: true } },
+    },
+  });
+}
+
+export function findOpenPatientAdmission(
+  tx: Tx,
+  facilityId: string,
+  patientId: string,
+): Promise<{ id: string } | null> {
+  return tx.admission.findFirst({
+    where: { facilityId, patientId, admittedAt: { not: null }, dischargedAt: null },
+    select: { id: true },
+  });
+}
+
+export function findOpenBedAdmission(
+  tx: Tx,
+  facilityId: string,
+  bedId: string,
+): Promise<{ id: string } | null> {
+  return tx.admission.findFirst({
+    where: { facilityId, bedId, admittedAt: { not: null }, dischargedAt: null },
+    select: { id: true },
+  });
+}
+
+export async function claimAdmissionBed(tx: Tx, facilityId: string, bedId: string): Promise<boolean> {
+  const result = await tx.bed.updateMany({
+    where: { id: bedId, facilityId, active: true, status: "Available" },
+    data: { status: "Occupied", reservedForPatientId: null, reservedUntil: null },
+  });
+  return result.count === 1;
+}
+
+export function createAdmissionRow(
+  tx: Tx,
+  data: {
+    id: string;
+    facilityId: string;
+    admissionId: string;
+    patientId: string;
+    wardId: string;
+    bedId: string;
+    consultantId: string | null;
+    referringDoctorName: string | null;
+    diagnosis: string | null;
+    requestedAt: Date;
+    admittedAt: Date;
+    bedChargeStartsAt: Date;
+    createdAt: Date;
+    updatedAt: Date;
+  },
+): Promise<CreatedAdmissionRow> {
+  return tx.admission.create({ data, include: admissionInclude });
 }

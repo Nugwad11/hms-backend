@@ -1,7 +1,7 @@
 /**
  * Directory routers.
  *
- * One factory per §1.2 gap path, so `router.ts` can mount each at its fixed
+ * One factory per list path, so `router.ts` can mount each at its fixed
  * prefix without nesting a second router (the mount rule in `router.ts`): the
  * routes are registered directly on the router each factory returns.
  *
@@ -15,7 +15,7 @@
  * The group mount in `router.ts` applies `authenticate` + `requireTenant`; each
  * route then demands its own read permission:
  *
- *   `/clinics`, `/resources`        → `scheduling:read`
+ *   `/clinics`, `/departments`, `/resources` → `scheduling:read`
  *   `/medical-history`              → `patients:read`
  *   `/referral-companies`           → `referrals:read`
  *   `/drugs/batches`                → `pharmacy:read`
@@ -29,6 +29,7 @@ import { validate } from "../../http/middleware/validate.js";
 import { ok } from "../../http/response.js";
 import {
   bedOccupancy,
+  listDepartments,
   listClinics,
   listDrugBatches,
   listMedicalHistory,
@@ -41,6 +42,14 @@ export function clinicsRouter(): Router {
   const router = Router();
   router.get("/", requirePermission(PERMISSIONS.SCHEDULING_READ), async (_req, res) => {
     ok(res, await listClinics());
+  });
+  return router;
+}
+
+export function departmentsRouter(): Router {
+  const router = Router();
+  router.get("/", requirePermission(PERMISSIONS.SCHEDULING_READ), async (_req, res) => {
+    ok(res, await listDepartments());
   });
   return router;
 }

@@ -132,15 +132,21 @@ export function createPatientRow(
     emrId: string;
     firstName: string;
     lastName: string;
+    middleName?: string | null;
     dateOfBirth: Date;
     sex: string;
     phone?: string | null;
     email?: string | null;
     bloodGroup?: string | null;
+    address?: string | null;
+    city?: string | null;
+    state?: string | null;
+    country?: string;
     billingProfile: string;
     insurerName?: string | null;
     policyNumber?: string | null;
     creditLimit?: number;
+    notes?: string | null;
   },
   now: Date,
 ): Promise<PatientRow> {
@@ -152,17 +158,23 @@ export function createPatientRow(
       emrId: data.emrId,
       firstName: data.firstName,
       lastName: data.lastName,
+      middleName: data.middleName || null,
       dateOfBirth: data.dateOfBirth,
       sex: data.sex,
       phone: data.phone || null,
       email: data.email || null,
       bloodGroup: data.bloodGroup || null,
+      address: data.address || null,
+      city: data.city || null,
+      state: data.state || null,
+      country: data.country ?? "NG",
       billingProfile: data.billingProfile,
       insurerName: data.insurerName || null,
       policyNumber: data.policyNumber || null,
       creditLimit: data.creditLimit ?? 0,
       outstandingBalance: 0,
       registeredAt: now,
+      notes: data.notes || null,
     },
     ...allergensInclude(now),
   });

@@ -1,7 +1,7 @@
 /**
  * Directory — service.
  *
- * Six read endpoints, all tenant-scoped and all inside a read transaction
+ * Seven read endpoints, all tenant-scoped and all inside a read transaction
  * (`SET LOCAL app.current_facility` + `readOnly`) so RLS sees the right tenant.
  * None is paginated: they are bounded reference lists (or a count summary), and
  * the pagination envelope would be ceremony — recorded in BUILD_STATUS.md.
@@ -16,6 +16,7 @@ import { addDays, startOfDayInZone, toDateKey } from "../../shared/datetime.js";
 import { requireFacilityId } from "../../platform/db/request-context.js";
 import { withReadTransaction } from "../../platform/db/transaction.js";
 import {
+  findActiveDepartments,
   findAppointmentDepartments,
   findBeds,
   findBookingsToday,
@@ -65,6 +66,18 @@ export function listClinics(): Promise<ClinicWire[]> {
         name: clinic.name,
         departments: (departmentsByClinic.get(clinic.id) ?? []).sort(),
       }));
+    },
+    { facilityId },
+  );
+}
+
+/** `GET /api/v1/departments` — active departments available for scheduling. */
+export function listDepartments(): Promise<Array<{ id: string; name: string }>> {
+  const facilityId = requireFacilityId();
+  return withReadTransaction(
+    async (tx) => {
+      const rows = await findActiveDepartments(tx, facilityId);
+      return rows.map(({ id, name }) => ({ id, name }));
     },
     { facilityId },
   );

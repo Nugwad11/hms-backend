@@ -75,6 +75,7 @@ import {
 import {
   bedsOccupancyRouter,
   clinicsRouter,
+  departmentsRouter,
   drugBatchesRouter,
   medicalHistoryRouter,
   referralCompaniesRouter,
@@ -166,10 +167,11 @@ export function rootRouter(): Router {
   // and nothing may be renamed to suit a route handler's convenience.
   //
   // §1.2 read surface, in build order — the module list below is complete; the
-  // commented lines are the modules not yet built. The six reference lists that
-  // used to be §1.2 gaps — `/clinics`, `/resources`, `/medical-history`,
-  // `/referral-companies`, `/drugs/batches` and `/beds/occupancy` — are served
-  // by the `directory` module. The `pharmacy` module now co-mounts `/drugs`
+  // commented lines are the modules not yet built. The reference lists that
+  // used to be §1.2 gaps — `/clinics`, `/departments`, `/resources`,
+  // `/medical-history`, `/referral-companies`, `/drugs/batches` and
+  // `/beds/occupancy` — are served by the `directory` module. The `pharmacy`
+  // module now co-mounts `/drugs`
   // (its `/drugs` catalogue beside directory's `/drugs/batches`), and
   // `inpatient` co-mounts `/beds`; absorbing the two directory gap routes is
   // the recorded follow-up.
@@ -178,6 +180,7 @@ export function rootRouter(): Router {
   mount(authenticated, "/appointments", appointmentsRouter());
   mount(authenticated, "/encounters", encountersRouter());
   mount(authenticated, "/clinics", clinicsRouter());
+  mount(authenticated, "/departments", departmentsRouter());
   mount(authenticated, "/resources", resourcesRouter());
   mount(authenticated, "/medical-history", medicalHistoryRouter());
   mount(authenticated, "/referral-companies", referralCompaniesRouter());

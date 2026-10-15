@@ -179,10 +179,10 @@ export async function nextBusinessId(
   const periodKey = periodKeyFor(period, at);
 
   const rows = await tx.$queryRaw<Array<{ current: number }>>`
-    INSERT INTO id_counters (id, facility_id, series, period, period_key, current, updated_at)
-    VALUES (${crypto.randomUUID()}, ${facilityId}, ${series}, ${period}, ${periodKey}, 1, now())
-    ON CONFLICT (facility_id, series, period, period_key)
-    DO UPDATE SET current = id_counters.current + 1, updated_at = now()
+    INSERT INTO id_counters (id, "facilityId", series, period, "periodKey", current, "updatedAt")
+    VALUES (${crypto.randomUUID()}::uuid, ${facilityId}::uuid, ${series}, ${period}, ${periodKey}, 1, now())
+    ON CONFLICT ("facilityId", series, period, "periodKey")
+    DO UPDATE SET current = id_counters.current + 1, "updatedAt" = now()
     RETURNING current
   `;
 

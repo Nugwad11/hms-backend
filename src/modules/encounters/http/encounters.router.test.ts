@@ -161,14 +161,154 @@ describe("GET /encounters", () => {
     expect(res.status).toBe(422);
     expect(problem(res).code).toBe("validation_failed");
   });
+});
 
-  it("answers 405 with Allow for a method the resource does not expose", async () => {
+/* -------------------------------------------------------------------- POST */
+
+describe("POST /encounters", () => {
+  /** A `encounters:write` actor with one patient and one clinic seeded. */
+  function seedForWrite() {
+    const { user, session } = login(staffFor("encounters:write"));
+    db.state.patients.push(fakePatient({ facilityId: FAC_1 }));
+    db.state.clinics.push(fakeClinic({ facilityId: FAC_1 }));
+    return { user, session };
+  }
+
+  const validBody = {
+    patient: "EMR/16/05/0001",
+    encounterType: "Regular visit",
+    clinic: "General Outpatient",
+  };
+
+  it("answers 401 for an anonymous request", async () => {
+    const res = await request(app).post(ENCOUNTERS).send(validBody);
+    expect(res.status).toBe(401);
+  });
+
+  it("answers 403 for a user without encounters:write", async () => {
     const { user, session } = login(staffFor("encounters:read"));
     const bearer = await bearerFor(user, session.id);
 
-    const res = await request(app).post(ENCOUNTERS).set("Authorization", `Bearer ${bearer}`);
+    const res = await request(app)
+      .post(ENCOUNTERS)
+      .set("Authorization", `Bearer ${bearer}`)
+      .send(validBody);
 
-    expect(res.status).toBe(405);
-    expect(res.get("Allow")).toContain("GET");
+    expect(res.status).toBe(403);
+  });
+
+  it("opens an encounter in Scheduled, addresses it by its ENC id, and audits it", async () => {
+    const { user, session } = seedForWrite();
+    const bearer = await bearerFor(user, session.id);
+
+    const res = await request(app)
+      .post(ENCOUNTERS)
+      .set("Authorization", `Bearer ${bearer}`)
+      .send(validBody);
+
+    expect(res.status).toBe(201);
+    const row = data<{
+      id: string;
+      patientEmrId: string;
+      patientName: string;
+      clinic: string | null;
+      type: string;
+      state: string;
+    }>(res);
+    expect(row).toMatchObject({
+      patientEmrId: "EMR/16/05/0001",
+      patientName: "Amara Okonkwo",
+      clinic: "General Outpatient",
+      type: "Regular visit",
+      state: "Scheduled",
+    });
+    // `ENC/YY/MM/0001` — the first encounter of the month, from the counter, not
+    // the row UUID. Asserted by shape so the test does not pin the wall clock.
+    expect(row.id).toMatch(/^ENC\/\d{2}\/\d{2}\/0001$/);
+    expect(res.get("Location")).toMatch(/^\/api\/v1\/encounters\/ENC%2F\d{2}%2F\d{2}%2F0001$/);
+
+    const audit = db.state.audit.at(-1);
+    expect(audit?.action).toBe("encounter.created");
+    expect(audit?.businessId).toBe(row.id);
+    expect(audit?.facilityId).toBe(FAC_1);
+  });
+
+  it("resolves a patient UUID, a clinic UUID, and a member clinician", async () => {
+    const { user, session } = login(staffFor("encounters:write"));
+    const patientId = "22222222-2222-7222-8222-222222222222";
+    const clinicId = "33333333-3333-7333-8333-333333333333";
+    const clinicianId = "44444444-4444-7444-8444-444444444444";
+    db.reset({
+      users: [user, fakeUser({ id: clinicianId, firstName: "Aminu", lastName: "Okonkwo", title: "Dr." })],
+      memberships: [fakeMembership("u-1", FAC_1, { isDefault: true }), fakeMembership(clinicianId, FAC_1)],
+      sessions: [session],
+      patients: [fakePatient({ id: patientId, facilityId: FAC_1 })],
+      clinics: [fakeClinic({ id: clinicId, facilityId: FAC_1, name: "Cardiology" })],
+    });
+    const bearer = await bearerFor(user, session.id);
+
+    const res = await request(app)
+      .post(ENCOUNTERS)
+      .set("Authorization", `Bearer ${bearer}`)
+      .send({ patient: patientId, encounterType: "Follow up visit", clinic: clinicId, clinicianId });
+
+    expect(res.status).toBe(201);
+    expect(data<{ clinic: string | null; clinician: string | null; type: string }>(res)).toMatchObject({
+      clinic: "Cardiology",
+      clinician: "Dr. Aminu Okonkwo",
+      type: "Follow up visit",
+    });
+  });
+
+  it("answers 404 when the patient does not exist", async () => {
+    const { user, session } = seedForWrite();
+    const bearer = await bearerFor(user, session.id);
+
+    const res = await request(app)
+      .post(ENCOUNTERS)
+      .set("Authorization", `Bearer ${bearer}`)
+      .send({ patient: "EMR/16/05/9999", encounterType: "Regular visit" });
+
+    expect(res.status).toBe(404);
+    expect(problem(res).code).toBe("not_found");
+  });
+
+  it("answers 422 when the clinic name is not known to the facility", async () => {
+    const { user, session } = seedForWrite();
+    const bearer = await bearerFor(user, session.id);
+
+    const res = await request(app)
+      .post(ENCOUNTERS)
+      .set("Authorization", `Bearer ${bearer}`)
+      .send({ ...validBody, clinic: "Nowhere Clinic" });
+
+    expect(res.status).toBe(422);
+    expect(problem(res).code).toBe("unprocessable");
+  });
+
+  it("answers 422 when the clinician is not a member of the facility", async () => {
+    const { user, session } = seedForWrite();
+    const bearer = await bearerFor(user, session.id);
+
+    const res = await request(app)
+      .post(ENCOUNTERS)
+      .set("Authorization", `Bearer ${bearer}`)
+      .send({ ...validBody, clinicianId: "55555555-5555-4555-8555-555555555555" });
+
+    expect(res.status).toBe(422);
+    expect(problem(res).code).toBe("unprocessable");
+  });
+
+  it("answers 422 for a body that fails the schema", async () => {
+    const { user, session } = seedForWrite();
+    const bearer = await bearerFor(user, session.id);
+
+    const res = await request(app)
+      .post(ENCOUNTERS)
+      .set("Authorization", `Bearer ${bearer}`)
+      .send({ patient: "not-a-patient", encounterType: "Home visit" });
+
+    expect(res.status).toBe(422);
+    expect(problem(res).code).toBe("validation_failed");
   });
 });

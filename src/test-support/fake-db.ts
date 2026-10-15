@@ -2987,6 +2987,7 @@ export interface FakeDb {
     };
     userFacility: {
       findMany(input: { where: { userId: string } }): Promise<FakeMembership[]>;
+      findFirst(input: { where: Row; select?: Row }): Promise<FakeMembership | null>;
     };
     auditLog: {
       findFirst(input: { where: { facilityId: string } }): Promise<{ sequence: bigint; hash: string | null } | null>;
@@ -2994,7 +2995,7 @@ export interface FakeDb {
     };
     patient: {
       findFirst(
-        input: { where: Row; include?: PatientIncludeSpec },
+        input: { where: Row; include?: PatientIncludeSpec; select?: Row },
       ): Promise<(FakePatientRow & { allergens: FakeAllergenRow[] }) | null>;
       findMany(
         input: { where?: Row; orderBy?: unknown; take?: number; include?: PatientIncludeSpec },
@@ -3013,9 +3014,15 @@ export interface FakeDb {
       findMany(
         input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
       ): Promise<FakeEncounterRowWithRelations[]>;
+      findFirst(input: { where: Row; include?: Row }): Promise<FakeEncounterRowWithRelations | null>;
+      create(input: { data: Row; include?: Row }): Promise<FakeEncounterRowWithRelations>;
     };
     clinic: {
       findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeClinicRow[]>;
+      findFirst(input: { where: Row; select?: Row }): Promise<FakeClinicRow | null>;
+    };
+    department: {
+      findMany(input: { where?: Row; orderBy?: unknown; select?: Row }): Promise<FakeDepartmentRow[]>;
     };
     resource: {
       findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeResourceRow[]>;
@@ -3031,6 +3038,8 @@ export interface FakeDb {
     };
     bed: {
       findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeBedRow[]>;
+      findFirst(input: { where: Row; select?: Row }): Promise<(FakeBedRow & { ward: FakeWardRow }) | null>;
+      updateMany(input: { where: Row; data: Row }): Promise<{ count: number }>;
     };
     ward: {
       findMany(
@@ -3038,10 +3047,12 @@ export interface FakeDb {
       ): Promise<FakeWardRowWithBeds[]>;
     };
     admission: {
+      findFirst(input: { where: Row; select?: Row }): Promise<FakeAdmissionRow | null>;
       findMany(
         input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
       ): Promise<FakeAdmissionRowWithRelations[]>;
       count(input: { where?: Row }): Promise<number>;
+      create(input: { data: Row; include?: Row }): Promise<FakeAdmissionRowWithRelations>;
     };
     vitalReading: {
       findMany(
@@ -3271,6 +3282,14 @@ export function createFakeDb(): FakeDb {
     userRoles: [],
     verificationTokens: [],
   };
+
+  /**
+   * Per-(facility, series, period, periodKey) counters backing `nextBusinessId`.
+   * The real implementation is one `INSERT … ON CONFLICT … RETURNING`; the fake
+   * keeps the same "monotonic per key" contract in memory so a create test is
+   * deterministic (`ENC/16/05/0001` for the first encounter of the month).
+   */
+  const idCounters = new Map<string, number>();
 
   /** Attaches the `include.allergens` sub-query result to one patient row. */
   function withAllergens(
@@ -3815,6 +3834,14 @@ export function createFakeDb(): FakeDb {
     },
     userFacility: {
       findMany: ({ where }) => Promise.resolve(state.memberships.filter((m) => m.userId === where.userId)),
+      findFirst: ({ where }) => {
+        const row = state.memberships.find(
+          (m) =>
+            (where["userId"] === undefined || m.userId === where["userId"]) &&
+            (where["facilityId"] === undefined || m.facilityId === where["facilityId"]),
+        );
+        return Promise.resolve(row === undefined ? null : { ...row });
+      },
     },
     auditLog: {
       // `writeAudit` reads the facility's current tail to chain the next row.
@@ -3900,11 +3927,57 @@ export function createFakeDb(): FakeDb {
         const ordered = sortRows(filtered, orderBy) as FakeEncounterRowWithRelations[];
         return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
       },
+      findFirst: ({ where, include }) => {
+        const row = state.encounters.find((e) => matchesWhere(e, where));
+        return Promise.resolve(row === undefined ? null : withEncounterRelations(row, include));
+      },
+      create: ({ data, include }) => {
+        const at = (data["createdAt"] as Date | undefined) ?? new Date();
+        const row: FakeEncounterRow = {
+          id: typeof data["id"] === "string" ? data["id"] : randomUUID(),
+          facilityId: typeof data["facilityId"] === "string" ? data["facilityId"] : "fac-1",
+          encounterId: String(data["encounterId"]),
+          patientId: String(data["patientId"]),
+          clinicId: (data["clinicId"] as string | null | undefined) ?? null,
+          clinicianId: (data["clinicianId"] as string | null | undefined) ?? null,
+          appointmentId: null,
+          encounterType: String(data["encounterType"]),
+          state: typeof data["state"] === "string" ? data["state"] : "Scheduled",
+          scheduledAt: new Date(data["scheduledAt"] as Date | string),
+          startedAt: (data["startedAt"] as Date | null | undefined) ?? null,
+          concludedAt: (data["concludedAt"] as Date | null | undefined) ?? null,
+          currentStep: Number(data["currentStep"] ?? 1),
+          signedOff: false,
+          signedOffAt: null,
+          signedOffById: null,
+          primaryDiagnosis: null,
+          diagnosisCodes: [],
+          referredTo: null,
+          referredSpecialisation: null,
+          referringFacilityName: null,
+          disposition: null,
+          summary: null,
+          createdAt: at,
+          updatedAt: (data["updatedAt"] as Date | undefined) ?? at,
+        };
+        state.encounters.push(row);
+        return Promise.resolve(withEncounterRelations(row, include));
+      },
     },
     clinic: {
       findMany: ({ where = {}, orderBy }) => {
         const filtered = state.clinics.filter((c) => matchesWhere(c, where));
         return Promise.resolve(sortRows(filtered, orderBy) as FakeClinicRow[]);
+      },
+      findFirst: ({ where }) => {
+        const row = state.clinics.find((c) => matchesWhere(c, where));
+        return Promise.resolve(row === undefined ? null : { ...row });
+      },
+    },
+    department: {
+      findMany: ({ where = {}, orderBy }) => {
+        const filtered = state.departments.filter((department) => matchesWhere(department, where));
+        return Promise.resolve(sortRows(filtered, orderBy) as FakeDepartmentRow[]);
       },
     },
     resource: {
@@ -3944,6 +4017,18 @@ export function createFakeDb(): FakeDb {
         const filtered = state.beds.filter((b) => matchesWhere(b, where));
         return Promise.resolve(sortRows(filtered, orderBy) as FakeBedRow[]);
       },
+      findFirst: ({ where }) => {
+        const bed = state.beds.find((candidate) => matchesWhere(candidate, where));
+        if (bed === undefined) return Promise.resolve(null);
+        const ward = state.wards.find((candidate) => candidate.id === bed.wardId);
+        if (ward === undefined) return Promise.resolve(null);
+        return Promise.resolve({ ...bed, ward: { ...ward } });
+      },
+      updateMany: ({ where, data }) => {
+        const matching = state.beds.filter((candidate) => matchesWhere(candidate, where));
+        for (const bed of matching) applyData(bed, data);
+        return Promise.resolve({ count: matching.length });
+      },
     },
     ward: {
       findMany: ({ where = {}, orderBy, include }) => {
@@ -3955,6 +4040,10 @@ export function createFakeDb(): FakeDb {
       },
     },
     admission: {
+      findFirst: ({ where }) => {
+        const row = state.admissions.find((candidate) => matchesWhere(candidate, where));
+        return Promise.resolve(row === undefined ? null : { ...row });
+      },
       findMany: ({ where = {}, orderBy, take, include }) => {
         const withRelations = state.admissions.map((a) => withAdmissionRelations(a, include));
         const filtered = withRelations.filter((a) => matchesWhere(a, where));
@@ -3965,6 +4054,16 @@ export function createFakeDb(): FakeDb {
       // filters only, so no relation attach is needed before matching.
       count: ({ where = {} }) =>
         Promise.resolve(state.admissions.filter((a) => matchesWhere(a, where)).length),
+      create: ({ data, include }) => {
+        const row = {
+          ...fakeAdmission(),
+          ...data,
+          id: typeof data["id"] === "string" ? data["id"] : randomUUID(),
+          facilityId: typeof data["facilityId"] === "string" ? data["facilityId"] : "fac-1",
+        } as unknown as FakeAdmissionRow;
+        state.admissions.push(row);
+        return Promise.resolve(withAdmissionRelations(row, include));
+      },
     },
     vitalReading: {
       findMany: ({ where = {}, orderBy, take }) => {
@@ -4537,7 +4636,22 @@ export function createFakeDb(): FakeDb {
       if (typeof arg === "function") return (arg as (tx: FakeDb["client"]) => Promise<unknown>)(client);
       throw new Error("fake-db: only interactive $transaction is implemented");
     },
-    $queryRaw: () => Promise.resolve([]),
+    $queryRaw: (...args: unknown[]) => {
+      const strings = args[0];
+      const text = Array.isArray(strings) ? (strings as string[]).join(" ") : String(strings);
+      // `nextBusinessId` is the only raw tagged query the platform issues in a
+      // write path. It is one `INSERT … ON CONFLICT … RETURNING current`; the
+      // fake answers with the next value for the (facility, series, period,
+      // periodKey) key, ignoring the throwaway `id` the template interpolates.
+      if (text.includes("id_counters")) {
+        const values = args.slice(1);
+        const key = values.slice(1, 5).map((v) => String(v)).join("|");
+        const current = (idCounters.get(key) ?? 0) + 1;
+        idCounters.set(key, current);
+        return Promise.resolve([{ current }]);
+      }
+      return Promise.resolve([]);
+    },
     $executeRaw: () => Promise.resolve([]),
     // `withTenantTransaction` opens with `SET LOCAL ROLE` + `set_config`, both
     // through the raw API. The fake never runs SQL, but the methods have to
@@ -4603,6 +4717,7 @@ export function createFakeDb(): FakeDb {
       state.payments.length = 0;
       state.paymentAllocations.length = 0;
       state.paymentTransactions.length = 0;
+      idCounters.clear();
       state.users.push(...(seed.users ?? []));
       state.sessions.push(...(seed.sessions ?? []));
       state.memberships.push(...(seed.memberships ?? []));

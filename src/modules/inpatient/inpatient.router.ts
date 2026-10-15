@@ -11,20 +11,19 @@
  * The group mount applies `authenticate` + `requireTenant`; each route then
  * demands `inpatient:read`.
  *
- * **Deliberately not here:** every write verb. `inpatient:write`,
- * `inpatient:admit` and `inpatient:discharge` exist in `constants.ts`, but the
- * admit/discharge flow lands with the Inpatient Care write surface — recording
- * a state change means touching `beds.status`, `admissions.admittedAt` and the
- * bed charge ledger together, and a half-wired verb is worse than an absent one.
+ * `POST /admissions` is the initial admit flow: it atomically claims an
+ * available bed and creates the admission. Bed reassignment and discharge are
+ * separate workflows and remain unavailable here.
  */
 import { Router } from "express";
 
 import { PERMISSIONS } from "../../config/constants.js";
+import { requireJsonBody } from "../../http/middleware/not-found.js";
 import { requirePermission } from "../../http/middleware/require-permission.js";
 import { validate } from "../../http/middleware/validate.js";
-import { ok } from "../../http/response.js";
-import { admissionsQuerySchema, bedsQuerySchema } from "./schemas.js";
-import { listAdmissions, listBeds, listWards } from "./service.js";
+import { created, ok } from "../../http/response.js";
+import { admissionsQuerySchema, bedsQuerySchema, createAdmissionSchema } from "./schemas.js";
+import { createAdmission, listAdmissions, listBeds, listWards } from "./service.js";
 
 /** `GET /api/v1/wards` — no query parameters, so no schema to validate. */
 export function wardsRouter(): Router {
@@ -58,6 +57,16 @@ export function admissionsRouter(): Router {
     validate({ query: admissionsQuerySchema }),
     async (req, res) => {
       ok(res, await listAdmissions(admissionsQuerySchema.parse(req.query)));
+    },
+  );
+  router.post(
+    "/",
+    requirePermission(PERMISSIONS.INPATIENT_ADMIT),
+    requireJsonBody,
+    validate({ body: createAdmissionSchema }),
+    async (req, res) => {
+      const record = await createAdmission(createAdmissionSchema.parse(req.body));
+      created(res, record, `${req.baseUrl}/${record.id}`);
     },
   );
   return router;

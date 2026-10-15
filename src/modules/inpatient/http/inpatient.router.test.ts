@@ -47,6 +47,7 @@ const WARDS = "/api/v1/wards";
 const BEDS = "/api/v1/beds";
 const ADMISSIONS = "/api/v1/admissions";
 const BEDS_OCCUPANCY = "/api/v1/beds/occupancy";
+const AVAILABLE_BED_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
 const PASSWORD = "Meridian!Pass-2026";
 
@@ -255,6 +256,7 @@ describe("GET /admissions", () => {
       bedId: "bed-1",
       consultant: "Dr. Aminu Okonkwo",
     });
+
   });
 
   it("filters the queue with ?inbound=true", async () => {
@@ -296,6 +298,83 @@ describe("GET /admissions", () => {
     const bearer = await bearerFor(user, session.id);
 
     const res = await request(app).get(ADMISSIONS).set("Authorization", `Bearer ${bearer}`);
+
+    expect(res.status).toBe(403);
+  });
+});
+
+describe("POST /admissions", () => {
+  function seedAdmitRequest() {
+    const { user, session } = login(staffFor("inpatient:admit"));
+    db.state.users.push(fakeUser({
+      id: "u-2",
+      firstName: "Aminu",
+      lastName: "Okonkwo",
+      title: "Dr.",
+    }));
+    db.state.patients.push(fakePatient({ facilityId: FAC_1 }));
+    db.state.wards.push(fakeWard({ facilityId: FAC_1, consultantId: "u-2" }));
+    db.state.beds.push(fakeBed({ id: AVAILABLE_BED_ID, facilityId: FAC_1 }));
+    return { user, session };
+  }
+
+  it("admits the patient into an available bed and records the charge start", async () => {
+    const { user, session } = seedAdmitRequest();
+    const bearer = await bearerFor(user, session.id);
+
+    const res = await request(app)
+      .post(ADMISSIONS)
+      .set("Authorization", `Bearer ${bearer}`)
+      .send({
+        patientEmrId: "EMR/16/05/0001",
+        bedId: AVAILABLE_BED_ID,
+        diagnosis: "Pneumonia",
+      });
+
+    expect(res.status).toBe(201);
+    expect(data<{
+      id: string;
+      patientEmrId: string;
+      admitted: boolean;
+      inbound: boolean;
+      bedId?: string;
+      consultant?: string;
+    }>(res)).toMatchObject({
+      id: expect.stringMatching(/^ADM\/\d{2}\/\d{2}\/\d{4}$/),
+      patientEmrId: "EMR/16/05/0001",
+      admitted: true,
+      inbound: false,
+      bedId: AVAILABLE_BED_ID,
+      consultant: "Dr. Aminu Okonkwo",
+    });
+    expect(db.state.beds[0]!.status).toBe("Occupied");
+    expect(db.state.admissions[0]!.bedChargeStartsAt).toBeInstanceOf(Date);
+    expect(db.state.audit[0]!.action).toBe("inpatient.admitted");
+  });
+
+  it("rejects an occupied bed without changing the state", async () => {
+    const { user, session } = seedAdmitRequest();
+    db.state.beds[0]!.status = "Occupied";
+    const bearer = await bearerFor(user, session.id);
+
+    const res = await request(app)
+      .post(ADMISSIONS)
+      .set("Authorization", `Bearer ${bearer}`)
+      .send({ patientEmrId: "EMR/16/05/0001", bedId: AVAILABLE_BED_ID });
+
+    expect(res.status).toBe(409);
+    expect(db.state.admissions).toHaveLength(0);
+    expect(db.state.beds[0]!.status).toBe("Occupied");
+  });
+
+  it("answers 403 when the actor lacks inpatient:admit", async () => {
+    const { user, session } = seedInpatient();
+    const bearer = await bearerFor(user, session.id);
+
+    const res = await request(app)
+      .post(ADMISSIONS)
+      .set("Authorization", `Bearer ${bearer}`)
+      .send({ patientEmrId: "EMR/16/05/0001", bedId: AVAILABLE_BED_ID });
 
     expect(res.status).toBe(403);
   });

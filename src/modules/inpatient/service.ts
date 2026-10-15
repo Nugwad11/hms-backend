@@ -27,12 +27,23 @@
  * here means the API and the index can never disagree.
  */
 import type { Prisma } from "@prisma/client";
+import { ID_SERIES, PERMISSIONS } from "../../config/constants.js";
 import type { Tx } from "../../platform/db/prisma.js";
-import { requireFacilityId } from "../../platform/db/request-context.js";
-import { withReadTransaction } from "../../platform/db/transaction.js";
+import { requireActor, requireFacilityId } from "../../platform/db/request-context.js";
+import { nextBusinessId, withReadTransaction, withTenantTransaction } from "../../platform/db/transaction.js";
+import { ConflictError, NotFoundError, UnprocessableError } from "../../platform/errors/index.js";
+import { writeAudit } from "../../platform/audit/writer.js";
+import { assertPermission } from "../../platform/auth/rbac.js";
+import { formatBusinessId, newId } from "../../shared/ids.js";
 import {
+  claimAdmissionBed,
+  createAdmissionRow,
+  findAdmissionBed,
   findAdmissions,
+  findOpenBedAdmission,
   findConsultants,
+  findOpenPatientAdmission,
+  findPatientForAdmission,
   findWards,
   type AdmissionRow,
   type BedRow,
@@ -44,6 +55,7 @@ import type {
   BedStatusWire,
   BedsQuery,
   BedWire,
+  CreateAdmissionInput,
   DischargeWire,
   WardWire,
 } from "./schemas.js";
@@ -223,4 +235,74 @@ export function listAdmissions(query: AdmissionsQuery): Promise<AdmissionWire[]>
     },
     { facilityId },
   );
+}
+
+/** `POST /api/v1/admissions` — atomically claim a bed and admit a patient. */
+export function createAdmission(input: CreateAdmissionInput): Promise<AdmissionWire> {
+  const actor = requireActor();
+  assertPermission(actor.permissions, PERMISSIONS.INPATIENT_ADMIT);
+  const facilityId = requireFacilityId();
+
+  return withTenantTransaction(async (tx) => {
+    const patient = await findPatientForAdmission(tx, facilityId, input.patientEmrId);
+    if (patient === null) throw new NotFoundError("Patient", input.patientEmrId);
+
+    const openAdmission = await findOpenPatientAdmission(tx, facilityId, patient.id);
+    if (openAdmission !== null) {
+      throw new ConflictError("This patient already has an active admission.");
+    }
+
+    const bed = await findAdmissionBed(tx, facilityId, input.bedId);
+    if (bed === null || !bed.active || !bed.ward.active) {
+      throw new UnprocessableError("The selected bed is not available for admission.");
+    }
+    if (await findOpenBedAdmission(tx, facilityId, bed.id)) {
+      throw new ConflictError("The selected bed already has an active admission.");
+    }
+    const now = new Date();
+    const reservationIsActive =
+      bed.reservedForPatientId !== null &&
+      (bed.reservedUntil === null || bed.reservedUntil.getTime() > now.getTime());
+    const reservedForAnotherPatient =
+      reservationIsActive && bed.reservedForPatientId !== patient.id;
+    if (bed.status !== "Available" || reservedForAnotherPatient) {
+      throw new ConflictError("The selected bed is no longer available.");
+    }
+
+    const claimed = await claimAdmissionBed(tx, facilityId, bed.id);
+    if (!claimed) throw new ConflictError("The selected bed is no longer available.");
+
+    const sequence = await nextBusinessId(tx, ID_SERIES.ADMISSION.key, ID_SERIES.ADMISSION.period, now);
+    const admissionId = formatBusinessId(ID_SERIES.ADMISSION, now, sequence);
+    const row = await createAdmissionRow(tx, {
+      id: newId(),
+      facilityId,
+      admissionId,
+      patientId: patient.id,
+      wardId: bed.wardId,
+      bedId: bed.id,
+      consultantId: bed.ward.consultantId,
+      referringDoctorName: input.referringDoctorName ?? null,
+      diagnosis: input.diagnosis ?? null,
+      requestedAt: now,
+      admittedAt: now,
+      bedChargeStartsAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await writeAudit(tx, {
+      action: "inpatient.admitted",
+      entityType: "admission",
+      entityId: row.id,
+      businessId: admissionId,
+      after: { patientId: patient.id, wardId: bed.wardId, bedId: bed.id },
+    });
+
+    const consultants = await consultantIndex(tx, [row]);
+    return toAdmissionWire(row, consultants);
+  }, {
+    facilityId,
+    isolationLevel: "Serializable",
+  });
 }

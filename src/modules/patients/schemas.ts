@@ -78,20 +78,53 @@ export type PatientSearchQuery = z.infer<typeof patientSearchQuerySchema>;
 
 /**
  * Payload for creating a new patient record.
+ *
+ * Core demographic fields are required; the extended set (address, kin, notes)
+ * is optional so the same schema serves both the minimal quick-register flow
+ * and the full registration modal.
  */
 export const createPatientSchema = z
   .object({
+    /* ── Required core ─────────────────────────────────────── */
     firstName: z.string().trim().min(1).max(100),
     lastName: z.string().trim().min(1).max(100),
     dateOfBirth: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "dateOfBirth must be YYYY-MM-DD"),
     sex: z.enum(["Male", "Female"]),
+
+    /* ── Optional core ─────────────────────────────────────── */
+    middleName: z.string().trim().max(100).optional().nullable(),
     phone: z.string().trim().optional().nullable(),
     email: z.string().trim().email().optional().nullable().or(z.literal("")),
     bloodGroup: z.string().trim().optional().nullable(),
+
+    /* ── Address ───────────────────────────────────────────── */
+    address: z.string().trim().max(255).optional().nullable(),
+    city: z.string().trim().max(100).optional().nullable(),
+    state: z.string().trim().max(100).optional().nullable(),
+    country: z.string().trim().max(2).optional().default("NG"),
+
+    /* ── Extra demographics ─────────────────────────────────── */
+    maritalStatus: z
+      .enum(["Single", "Married", "Divorced", "Widowed", "Separated", "Other"])
+      .optional()
+      .nullable(),
+    occupation: z.string().trim().max(100).optional().nullable(),
+    nationality: z.string().trim().max(100).optional().nullable(),
+    religion: z.string().trim().max(100).optional().nullable(),
+
+    /* ── Next of kin ────────────────────────────────────────── */
+    nextOfKinName: z.string().trim().max(150).optional().nullable(),
+    nextOfKinPhone: z.string().trim().max(30).optional().nullable(),
+    nextOfKinRelationship: z.string().trim().max(80).optional().nullable(),
+
+    /* ── Billing ────────────────────────────────────────────── */
     billingProfile: z.enum(["Private", "Insurance"]).default("Private"),
     insurer: z.string().trim().optional().nullable(),
     policyNumber: z.string().trim().optional().nullable(),
     creditLimit: z.coerce.number().min(0).default(0),
+
+    /* ── Internal ───────────────────────────────────────────── */
+    notes: z.string().trim().max(2000).optional().nullable(),
   })
   .strip();
 

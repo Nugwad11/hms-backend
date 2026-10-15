@@ -20,6 +20,12 @@ export interface ClinicRow {
   sortOrder: number;
 }
 
+export interface DepartmentOptionRow {
+  id: string;
+  name: string;
+  sortOrder: number;
+}
+
 export interface ResourceRow {
   id: string;
   name: string;
@@ -73,6 +79,17 @@ export interface BedRow {
 export function findClinics(tx: Tx, facilityId: string): Promise<ClinicRow[]> {
   return tx.clinic.findMany({
     where: { facilityId, active: true },
+    orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+  });
+}
+
+export function findActiveDepartments(
+  tx: Tx,
+  facilityId: string,
+): Promise<DepartmentOptionRow[]> {
+  return tx.department.findMany({
+    where: { facilityId, active: true },
+    select: { id: true, name: true, sortOrder: true },
     orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
   });
 }

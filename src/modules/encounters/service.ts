@@ -12,10 +12,27 @@
  * stable sort by open-rank keeps each rank group in most-recent-first order.
  */
 import type { Prisma } from "@prisma/client";
+import { ID_SERIES } from "../../config/constants.js";
 import { requireFacilityId } from "../../platform/db/request-context.js";
-import { withReadTransaction } from "../../platform/db/transaction.js";
-import { findEncounters, type EncounterRow } from "./repository.js";
-import type { EncounterReferredTo, EncountersQuery, EncounterWire } from "./schemas.js";
+import { nextBusinessId, withReadTransaction, withTenantTransaction } from "../../platform/db/transaction.js";
+import { NotFoundError, UnprocessableError } from "../../platform/errors/index.js";
+import { writeAudit } from "../../platform/audit/writer.js";
+import { formatBusinessId, isUuid, newId } from "../../shared/ids.js";
+import {
+  createEncounterRow,
+  findClinicIdById,
+  findClinicIdByName,
+  findEncounters,
+  findPatientId,
+  findStaffMembership,
+  type EncounterRow,
+} from "./repository.js";
+import type {
+  CreateEncounterInput,
+  EncounterReferredTo,
+  EncountersQuery,
+  EncounterWire,
+} from "./schemas.js";
 
 /** Patient EMR ids are `EMR/YY/MM/NNNN` — matches `patientEmrIdSchema`. */
 const PATIENT_EMR_ID = /^EMR\/\d{2}\/\d{2}\/\d{4}$/;
@@ -87,6 +104,86 @@ export function listEncounters(query: EncountersQuery): Promise<EncounterWire[]>
       // Stable sort: `scheduledAt DESC` from the repository is preserved within
       // each open/closed rank group, so the order is the page's exact order.
       return rows.map(toEncounterWire).sort((a, b) => openRank(a.state) - openRank(b.state));
+    },
+    { facilityId },
+  );
+}
+
+/**
+ * `POST /api/v1/encounters` — opens a new encounter.
+ *
+ * Two flexible references are resolved to foreign keys here, inside the same
+ * transaction that inserts the row so a reference cannot be deleted in the gap:
+ * the patient by EMR id or UUID, the clinic by name or UUID. A supplied
+ * clinician must hold a membership at this facility — the FK alone would let a
+ * caller name staff from another tenant.
+ *
+ * The encounter lands in `Scheduled`; the chart start is `POST /:id/start`.
+ * The business id (`ENC/YY/MM/NNNN`) is allocated from the facility counter in
+ * this transaction (`nextBusinessId`), so two admissions cannot collide.
+ */
+export function createEncounter(input: CreateEncounterInput): Promise<EncounterWire> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const now = new Date();
+
+      const patient = await findPatientId(
+        tx,
+        PATIENT_EMR_ID.test(input.patient)
+          ? { facilityId, emrId: input.patient, deletedAt: null }
+          : { facilityId, id: input.patient },
+      );
+      if (patient === null) throw new NotFoundError("Patient");
+
+      let clinicId: string | null = null;
+      if (input.clinic !== undefined) {
+        const clinic = isUuid(input.clinic)
+          ? await findClinicIdById(tx, facilityId, input.clinic)
+          : await findClinicIdByName(tx, facilityId, input.clinic);
+        if (clinic === null) {
+          throw new UnprocessableError("The selected clinic is not known to this facility.");
+        }
+        clinicId = clinic.id;
+      }
+
+      let clinicianId: string | null = null;
+      if (input.clinicianId !== undefined) {
+        const membership = await findStaffMembership(tx, facilityId, input.clinicianId);
+        if (membership === null) {
+          throw new UnprocessableError("The selected clinician is not a member of this facility.");
+        }
+        clinicianId = input.clinicianId;
+      }
+
+      const sequence = await nextBusinessId(tx, ID_SERIES.ENCOUNTER.key, ID_SERIES.ENCOUNTER.period, now);
+      const encounterId = formatBusinessId(ID_SERIES.ENCOUNTER, now, sequence);
+      const scheduledAt = input.scheduledAt ?? now;
+
+      const row = await createEncounterRow(tx, {
+        id: newId(),
+        facilityId,
+        encounterId,
+        patientId: patient.id,
+        clinicId,
+        clinicianId,
+        encounterType: input.encounterType,
+        state: "Scheduled",
+        scheduledAt,
+        currentStep: 1,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      await writeAudit(tx, {
+        action: "encounter.created",
+        entityType: "encounter",
+        entityId: row.id,
+        businessId: encounterId,
+        after: { encounterType: input.encounterType, state: "Scheduled", clinicId, clinicianId },
+      });
+
+      return toEncounterWire(row);
     },
     { facilityId },
   );

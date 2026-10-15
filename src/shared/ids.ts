@@ -63,7 +63,7 @@ export function formatBusinessId(series: IdSeries, at: Date, sequence: number): 
   const dd = iso.slice(8, 10);
 
   // `{NNNN}` — exactly the series width. Longer runs are a literal count of zeros.
-  const token = `{N${series.width}}`;
+  const token = "{" + "N".repeat(series.width) + "}";
   return series.pattern
     .replaceAll("{YY}", yy)
     .replaceAll("{MM}", mm)

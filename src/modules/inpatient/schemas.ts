@@ -70,6 +70,18 @@ export const admissionsQuerySchema = z
 
 export type AdmissionsQuery = z.infer<typeof admissionsQuerySchema>;
 
+/** `POST /admissions` — admit a patient directly into an available bed. */
+export const createAdmissionSchema = z
+  .object({
+    patientEmrId: patientEmrIdSchema,
+    bedId: z.uuid(),
+    diagnosis: z.string().trim().max(500).optional(),
+    referringDoctorName: z.string().trim().max(120).optional(),
+  })
+  .strict();
+
+export type CreateAdmissionInput = z.infer<typeof createAdmissionSchema>;
+
 /* ------------------------------------------------------------- wire shapes */
 
 /** `BedStatus` from `lib/types.ts` — a CHECK-constrained `String` column. */

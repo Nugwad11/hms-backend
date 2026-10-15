@@ -1,7 +1,8 @@
 /**
  * Directory HTTP contract tests.
  *
- * All six §1.2 gap paths run over the real router: `/clinics`, `/resources`,
+ * Directory paths run over the real router: `/clinics`, `/departments`,
+ * `/resources`,
  * `/medical-history` (with its required, "EMR id or UUID" `?patient=`),
  * `/referral-companies`, `/drugs/batches` and `/beds/occupancy`. The 422
  * boundary for a missing/garbage `?patient=` is asserted here, where the schema
@@ -49,6 +50,7 @@ vi.mock("../../../platform/db/prisma.js", async (importOriginal) => {
 const app: Express = createApp();
 
 const CLINICS = "/api/v1/clinics";
+const DEPARTMENTS = "/api/v1/departments";
 const RESOURCES = "/api/v1/resources";
 const MEDICAL_HISTORY = "/api/v1/medical-history";
 const REFERRAL_COMPANIES = "/api/v1/referral-companies";
@@ -135,6 +137,81 @@ function seedScheduling() {
 }
 
 /* ----------------------------------------------------------------- clinics */
+
+describe("GET /departments", () => {
+  it("returns active, facility-scoped departments to scheduling readers", async () => {
+    const { user, session } = seedScheduling();
+    const now = new Date();
+    db.state.departments.push(
+      {
+        id: "dept-2",
+        facilityId: FAC_1,
+        name: "Cardiology",
+        code: null,
+        description: null,
+        active: true,
+        sortOrder: 2,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      },
+      {
+        id: "dept-1",
+        facilityId: FAC_1,
+        name: "General Outpatient",
+        code: null,
+        description: null,
+        active: true,
+        sortOrder: 1,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      },
+      {
+        id: "dept-inactive",
+        facilityId: FAC_1,
+        name: "Inactive",
+        code: null,
+        description: null,
+        active: false,
+        sortOrder: 0,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      },
+      {
+        id: "dept-other-facility",
+        facilityId: "22222222-2222-4222-8222-222222222222",
+        name: "Other facility",
+        code: null,
+        description: null,
+        active: true,
+        sortOrder: 0,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      },
+    );
+    const bearer = await bearerFor(user, session.id);
+
+    const res = await request(app).get(DEPARTMENTS).set("Authorization", `Bearer ${bearer}`);
+
+    expect(res.status).toBe(200);
+    expect(data<Array<{ id: string; name: string }>>(res)).toEqual([
+      { id: "dept-1", name: "General Outpatient" },
+      { id: "dept-2", name: "Cardiology" },
+    ]);
+  });
+
+  it("answers 403 for a user without scheduling:read", async () => {
+    const { user, session } = login(staffFor("dashboard:read"));
+    const bearer = await bearerFor(user, session.id);
+
+    const res = await request(app).get(DEPARTMENTS).set("Authorization", `Bearer ${bearer}`);
+
+    expect(res.status).toBe(403);
+  });
+});
 
 describe("GET /clinics", () => {
   it("answers 401 for an anonymous request", async () => {
