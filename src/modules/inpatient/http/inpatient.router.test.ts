@@ -379,3 +379,92 @@ describe("POST /admissions", () => {
     expect(res.status).toBe(403);
   });
 });
+
+/* ---------------------------------------------------- ward & bed management */
+
+describe("POST /wards & ward details & bed management", () => {
+  it("creates a ward, creates a bed in it, and discharges an admission", async () => {
+    const user = staffFor("inpatient:write");
+    // Add additional permissions to the user
+    user.roleBindings[0]!.role!.rolePermissions.push(
+      { permission: { key: "inpatient:read" } },
+      { permission: { key: "inpatient:admit" } },
+      { permission: { key: "inpatient:discharge" } },
+    );
+    const { session } = login(user);
+    db.state.patients.push(fakePatient({ facilityId: FAC_1 }));
+    const bearer = await bearerFor(user, session.id);
+
+    // 1. Create a ward
+    const createWardRes = await request(app)
+      .post(WARDS)
+      .set("Authorization", `Bearer ${bearer}`)
+      .send({
+        name: "Surgical Ward",
+        code: "SURG",
+        dailyCharge: 5000,
+      });
+
+    expect(createWardRes.status).toBe(201);
+    const createdWard = data<{ id: string; name: string; code: string }>(createWardRes);
+    expect(createdWard.name).toBe("Surgical Ward");
+    expect(createdWard.code).toBe("SURG");
+
+    // 2. Create a bed in the ward
+    const createBedRes = await request(app)
+      .post(`${WARDS}/${createdWard.id}/beds`)
+      .set("Authorization", `Bearer ${bearer}`)
+      .send({
+        label: "SURG-01",
+        status: "Available",
+      });
+
+    expect(createBedRes.status).toBe(201);
+    const createdBed = data<{ id: string; label: string; wardId: string }>(createBedRes);
+    expect(createdBed.label).toBe("SURG-01");
+    expect(createdBed.wardId).toBe(createdWard.id);
+
+    // 3. View ward details
+    const wardDetailRes = await request(app)
+      .get(`${WARDS}/${createdWard.id}`)
+      .set("Authorization", `Bearer ${bearer}`);
+
+    expect(wardDetailRes.status).toBe(200);
+    const wardDetail = data<{ id: string; bedCount: number; beds: Array<{ id: string; label: string }> }>(wardDetailRes);
+    expect(wardDetail.bedCount).toBe(1);
+    expect(wardDetail.beds[0]?.label).toBe("SURG-01");
+
+    // 4. Admit patient to the bed
+    const admitRes = await request(app)
+      .post(ADMISSIONS)
+      .set("Authorization", `Bearer ${bearer}`)
+      .send({
+        patientEmrId: "EMR/16/05/0001",
+        bedId: createdBed.id,
+      });
+
+    expect(admitRes.status).toBe(201);
+    const admission = data<{ id: string; admitted: boolean; bedId?: string }>(admitRes);
+    expect(admission.admitted).toBe(true);
+
+    // 5. Discharge patient and free bed
+    const dischargeRes = await request(app)
+      .post(`${ADMISSIONS}/discharge`)
+      .set("Authorization", `Bearer ${bearer}`)
+      .send({
+        admissionId: admission.id,
+        dischargeType: "Normal discharge",
+        dischargeSummary: "Fully recovered and stable.",
+        nextBedStatus: "Cleaning",
+      });
+
+    expect(dischargeRes.status).toBe(200);
+    const dischargedAdmission = data<{ id: string; discharge?: string }>(dischargeRes);
+    expect(dischargedAdmission.discharge).toBe("Normal discharge");
+
+    // Bed status should now be Cleaning
+    const freedBed = db.state.beds.find((b) => b.id === createdBed.id);
+    expect(freedBed?.status).toBe("Cleaning");
+  });
+});
+

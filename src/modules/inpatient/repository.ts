@@ -201,3 +201,216 @@ export function createAdmissionRow(
 ): Promise<CreatedAdmissionRow> {
   return tx.admission.create({ data, include: admissionInclude });
 }
+
+/* -------------------------------------------------- ward management queries */
+
+export function findWardById(tx: Tx, facilityId: string, id: string) {
+  return tx.ward.findFirst({
+    where: { id, facilityId },
+    include: {
+      clinic: { select: { id: true, name: true } },
+      beds: {
+        orderBy: [{ sortOrder: "asc" }, { label: "asc" }],
+      },
+    },
+  });
+}
+
+export function findWardByCode(tx: Tx, facilityId: string, code: string) {
+  return tx.ward.findFirst({
+    where: { facilityId, code },
+  });
+}
+
+export function findWardByName(tx: Tx, facilityId: string, name: string) {
+  return tx.ward.findFirst({
+    where: { facilityId, name },
+  });
+}
+
+export function findAllWards(tx: Tx, facilityId: string) {
+  return tx.ward.findMany({
+    where: { facilityId },
+    orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+    include: {
+      clinic: { select: { id: true, name: true } },
+      beds: {
+        orderBy: [{ sortOrder: "asc" }, { label: "asc" }],
+      },
+    },
+  });
+}
+
+export function createWard(tx: Tx, data: Prisma.WardUncheckedCreateInput) {
+  return tx.ward.create({
+    data,
+    include: {
+      clinic: { select: { id: true, name: true } },
+      beds: true,
+    },
+  });
+}
+
+export function updateWard(tx: Tx, id: string, data: Prisma.WardUncheckedUpdateInput) {
+  return tx.ward.update({
+    where: { id },
+    data,
+    include: {
+      clinic: { select: { id: true, name: true } },
+      beds: true,
+    },
+  });
+}
+
+export function deleteWard(tx: Tx, id: string) {
+  return tx.ward.delete({
+    where: { id },
+  });
+}
+
+export function countBedsInWard(tx: Tx, wardId: string): Promise<number> {
+  return tx.bed.count({
+    where: { wardId },
+  });
+}
+
+/* --------------------------------------------------- bed management queries */
+
+export function findBedById(tx: Tx, facilityId: string, id: string) {
+  return tx.bed.findFirst({
+    where: { id, facilityId },
+    include: {
+      ward: {
+        select: {
+          id: true,
+          name: true,
+          code: true,
+          dailyCharge: true,
+        },
+      },
+    },
+  });
+}
+
+export function findBedByLabel(tx: Tx, facilityId: string, label: string) {
+  return tx.bed.findFirst({
+    where: { facilityId, label },
+  });
+}
+
+export function findBedsByWard(tx: Tx, facilityId: string, wardId?: string) {
+  return tx.bed.findMany({
+    where: {
+      facilityId,
+      ...(wardId ? { wardId } : {}),
+    },
+    orderBy: [{ sortOrder: "asc" }, { label: "asc" }],
+    include: {
+      ward: {
+        select: {
+          id: true,
+          name: true,
+          code: true,
+        },
+      },
+    },
+  });
+}
+
+export function createBed(tx: Tx, data: Prisma.BedUncheckedCreateInput) {
+  return tx.bed.create({
+    data,
+    include: {
+      ward: {
+        select: {
+          id: true,
+          name: true,
+          code: true,
+        },
+      },
+    },
+  });
+}
+
+export function updateBed(tx: Tx, id: string, data: Prisma.BedUncheckedUpdateInput) {
+  return tx.bed.update({
+    where: { id },
+    data,
+    include: {
+      ward: {
+        select: {
+          id: true,
+          name: true,
+          code: true,
+        },
+      },
+    },
+  });
+}
+
+export function deleteBed(tx: Tx, id: string) {
+  return tx.bed.delete({
+    where: { id },
+  });
+}
+
+export function findActiveAdmissionForBed(tx: Tx, facilityId: string, bedId: string) {
+  return tx.admission.findFirst({
+    where: {
+      facilityId,
+      bedId,
+      admittedAt: { not: null },
+      dischargedAt: null,
+    },
+    include: {
+      patient: {
+        select: {
+          id: true,
+          emrId: true,
+          firstName: true,
+          lastName: true,
+          dateOfBirth: true,
+          gender: true,
+        },
+      },
+    },
+  });
+}
+
+export function findAdmissionByIdOrBusinessId(tx: Tx, facilityId: string, identifier: string) {
+  return tx.admission.findFirst({
+    where: {
+      facilityId,
+      OR: [{ id: identifier }, { admissionId: identifier }],
+    },
+    include: {
+      patient: {
+        select: {
+          id: true,
+          emrId: true,
+          firstName: true,
+          lastName: true,
+        },
+      },
+    },
+  });
+}
+
+export function dischargeAdmission(
+  tx: Tx,
+  id: string,
+  data: {
+    dischargeType: string;
+    dischargeSummary: string | null;
+    dischargedToFacilityName: string | null;
+    dischargedAt: Date;
+    dischargeFormCompletedAt: Date;
+  },
+) {
+  return tx.admission.update({
+    where: { id },
+    data,
+    include: admissionInclude,
+  });
+}
+

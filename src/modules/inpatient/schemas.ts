@@ -131,3 +131,152 @@ export interface AdmissionWire {
   discharge?: DischargeWire;
   dischargedAt?: string;
 }
+
+/* -------------------------------------------------- ward & bed management */
+
+export const wardIdParam = z.object({ id: z.uuid() }).strict();
+export const bedIdParam = z.object({ id: z.uuid() }).strict();
+export const admissionIdParam = z.object({ id: z.string().min(1) }).strict();
+
+export const createWardSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    code: z
+      .string()
+      .trim()
+      .min(1)
+      .max(16)
+      .regex(/^[A-Za-z0-9_-]+$/, "must be alphanumeric with dashes or underscores"),
+    clinicId: z.uuid().nullable().optional(),
+    departmentId: z.uuid().nullable().optional(),
+    consultantId: z.uuid().nullable().optional(),
+    dailyCharge: z.coerce.number().min(0).max(100_000_000).default(0),
+    active: z.boolean().default(true),
+    sortOrder: z.coerce.number().int().min(0).max(100_000).default(0),
+  })
+  .strict();
+
+export type CreateWardInput = z.infer<typeof createWardSchema>;
+
+export const updateWardSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    code: z
+      .string()
+      .trim()
+      .min(1)
+      .max(16)
+      .regex(/^[A-Za-z0-9_-]+$/, "must be alphanumeric with dashes or underscores")
+      .optional(),
+    clinicId: z.uuid().nullable().optional(),
+    departmentId: z.uuid().nullable().optional(),
+    consultantId: z.uuid().nullable().optional(),
+    dailyCharge: z.coerce.number().min(0).max(100_000_000).optional(),
+    active: z.boolean().optional(),
+    sortOrder: z.coerce.number().int().min(0).max(100_000).optional(),
+  })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, {
+    message: "supply at least one field to update",
+  });
+
+export type UpdateWardInput = z.infer<typeof updateWardSchema>;
+
+export const createBedSchema = z
+  .object({
+    wardId: z.uuid(),
+    label: z.string().trim().min(1).max(32),
+    dailyCharge: z.coerce.number().min(0).max(100_000_000).optional(),
+    status: z.enum(["Available", "Occupied", "Cleaning", "Reserved"]).default("Available"),
+    notes: z.string().trim().max(500).nullable().optional(),
+    active: z.boolean().default(true),
+    sortOrder: z.coerce.number().int().min(0).max(100_000).default(0),
+  })
+  .strict();
+
+export type CreateBedInput = z.infer<typeof createBedSchema>;
+
+export const updateBedSchema = z
+  .object({
+    label: z.string().trim().min(1).max(32).optional(),
+    dailyCharge: z.coerce.number().min(0).max(100_000_000).optional(),
+    status: z.enum(["Available", "Occupied", "Cleaning", "Reserved"]).optional(),
+    notes: z.string().trim().max(500).nullable().optional(),
+    active: z.boolean().optional(),
+    sortOrder: z.coerce.number().int().min(0).max(100_000).optional(),
+  })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, {
+    message: "supply at least one field to update",
+  });
+
+export type UpdateBedInput = z.infer<typeof updateBedSchema>;
+
+export const dischargeAdmissionSchema = z
+  .object({
+    dischargeType: z
+      .enum(["Normal discharge", "Refer to another facility", "Deceased"])
+      .default("Normal discharge"),
+    dischargeSummary: z.string().trim().max(2000).nullable().optional(),
+    dischargedToFacilityName: z.string().trim().max(120).nullable().optional(),
+    nextBedStatus: z.enum(["Available", "Cleaning"]).default("Cleaning"),
+  })
+  .strict();
+
+export type DischargeAdmissionInput = z.infer<typeof dischargeAdmissionSchema>;
+
+export const dischargeAdmissionWithIdSchema = dischargeAdmissionSchema
+  .extend({
+    admissionId: z.string().trim().min(1),
+  })
+  .strict();
+
+export type DischargeAdmissionWithIdInput = z.infer<typeof dischargeAdmissionWithIdSchema>;
+
+export interface DetailedWardWire {
+  id: string;
+  name: string;
+  code: string;
+  clinicId: string | null;
+  departmentId: string | null;
+  departmentName: string | null;
+  consultantId: string | null;
+  consultantName: string | null;
+  dailyCharge: number;
+  active: boolean;
+  sortOrder: number;
+  bedCount: number;
+  occupiedCount: number;
+  availableCount: number;
+  cleaningCount: number;
+  reservedCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DetailedBedWire {
+  id: string;
+  wardId: string;
+  wardName: string;
+  wardCode: string;
+  label: string;
+  status: BedStatusWire;
+  dailyCharge: number;
+  notes: string | null;
+  active: boolean;
+  sortOrder: number;
+  patientEmrId?: string;
+  patientName?: string;
+  patientId?: string;
+  admissionId?: string;
+  diagnosis?: string | null;
+  admittedAt?: string;
+  consultant?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WardDetailWire extends DetailedWardWire {
+  beds: DetailedBedWire[];
+}
+

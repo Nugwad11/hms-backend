@@ -856,6 +856,50 @@ export async function deleteDepartment(id: string, ctx: AdminRequestContext): Pr
   });
 }
 
+export async function assignStaffToDepartment(
+  departmentId: string,
+  userIds: string[],
+  ctx: AdminRequestContext,
+): Promise<DepartmentWire> {
+  const actor = requireActor();
+  assertPermission(actor.permissions, P.ADMIN_MANAGE_USERS);
+
+  return withFacility(actor.facilityId, async (tx) => {
+    const department = await repo.findDepartmentById(tx, departmentId);
+    if (department === null || department.facilityId !== actor.facilityId) {
+      throw new NotFoundError("Department");
+    }
+
+    for (const userId of userIds) {
+      const membership = await repo.findMembership(tx, actor.facilityId, userId);
+      if (membership !== null && membership.user.deletedAt === null) {
+        await repo.updateMembership(tx, membership.id, { departmentId: department.id });
+      }
+    }
+
+    await writeAudit(
+      tx,
+      {
+        action: "admin.department_staff_assigned",
+        entityType: "department",
+        entityId: department.id,
+        after: { assignedUserCount: userIds.length },
+      },
+      auditMeta(ctx),
+    );
+
+    const staffCount = await repo.countMembershipsByDepartment(tx, department.id);
+    return toDepartmentWire(department, staffCount);
+  });
+}
+
+export async function listDepartmentStaff(departmentId: string): Promise<StaffUserWire[]> {
+  const actor = requireActor();
+  assertPermission(actor.permissions, P.ADMIN_MANAGE_USERS);
+  const result = await listUsers({ departmentId, limit: 100 });
+  return result.data;
+}
+
 /* -------------------------------------------------------------- categories */
 
 export async function listCategories(): Promise<UserCategoryWire[]> {
@@ -984,6 +1028,50 @@ export async function deleteCategory(id: string, ctx: AdminRequestContext): Prom
       auditMeta(ctx),
     );
   });
+}
+
+export async function assignStaffToCategory(
+  categoryId: string,
+  userIds: string[],
+  ctx: AdminRequestContext,
+): Promise<UserCategoryWire> {
+  const actor = requireActor();
+  assertPermission(actor.permissions, P.ADMIN_MANAGE_USERS);
+
+  return withFacility(actor.facilityId, async (tx) => {
+    const category = await repo.findCategoryById(tx, categoryId);
+    if (category === null || category.facilityId !== actor.facilityId) {
+      throw new NotFoundError("Category");
+    }
+
+    for (const userId of userIds) {
+      const membership = await repo.findMembership(tx, actor.facilityId, userId);
+      if (membership !== null && membership.user.deletedAt === null) {
+        await repo.updateMembership(tx, membership.id, { categoryId: category.id });
+      }
+    }
+
+    await writeAudit(
+      tx,
+      {
+        action: "admin.user_category_staff_assigned",
+        entityType: "user_category",
+        entityId: category.id,
+        after: { assignedUserCount: userIds.length },
+      },
+      auditMeta(ctx),
+    );
+
+    const staffCount = await repo.countMembershipsByCategory(tx, category.id);
+    return toCategoryWire(category, staffCount);
+  });
+}
+
+export async function listCategoryStaff(categoryId: string): Promise<StaffUserWire[]> {
+  const actor = requireActor();
+  assertPermission(actor.permissions, P.ADMIN_MANAGE_USERS);
+  const result = await listUsers({ categoryId, limit: 100 });
+  return result.data;
 }
 
 /* ------------------------------------------------------------------- roles */

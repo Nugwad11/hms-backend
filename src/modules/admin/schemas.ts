@@ -139,6 +139,14 @@ export const updateDepartmentSchema = departmentBodySchema
 
 export type UpdateDepartmentInput = z.infer<typeof updateDepartmentSchema>;
 
+export const assignStaffSchema = z
+  .object({
+    userIds: z.array(z.uuid()).min(1).max(500),
+  })
+  .strict();
+
+export type AssignStaffInput = z.infer<typeof assignStaffSchema>;
+
 /* ----------------------------------------------------------- categories */
 
 /** `key` is optional on create; the service derives one from `name` if absent. */

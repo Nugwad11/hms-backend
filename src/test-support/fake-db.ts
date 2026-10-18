@@ -3040,11 +3040,18 @@ export interface FakeDb {
       findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeBedRow[]>;
       findFirst(input: { where: Row; select?: Row }): Promise<(FakeBedRow & { ward: FakeWardRow }) | null>;
       updateMany(input: { where: Row; data: Row }): Promise<{ count: number }>;
+      create(input: { data: Row }): Promise<FakeBedRow>;
+      update(input: { where: Row; data: Row }): Promise<FakeBedRow>;
+      delete(input: { where: Row }): Promise<FakeBedRow>;
     };
     ward: {
       findMany(
         input: { where?: Row; orderBy?: unknown; include?: WardIncludeSpec },
       ): Promise<FakeWardRowWithBeds[]>;
+      findFirst(input: { where: Row; include?: WardIncludeSpec }): Promise<FakeWardRowWithBeds | null>;
+      create(input: { data: Row }): Promise<FakeWardRow>;
+      update(input: { where: Row; data: Row }): Promise<FakeWardRow>;
+      delete(input: { where: Row }): Promise<FakeWardRow>;
     };
     admission: {
       findFirst(input: { where: Row; select?: Row }): Promise<FakeAdmissionRow | null>;
@@ -3053,6 +3060,7 @@ export interface FakeDb {
       ): Promise<FakeAdmissionRowWithRelations[]>;
       count(input: { where?: Row }): Promise<number>;
       create(input: { data: Row; include?: Row }): Promise<FakeAdmissionRowWithRelations>;
+      update(input: { where: Row; data: Row; include?: Row }): Promise<FakeAdmissionRowWithRelations>;
     };
     vitalReading: {
       findMany(
@@ -4029,6 +4037,30 @@ export function createFakeDb(): FakeDb {
         for (const bed of matching) applyData(bed, data);
         return Promise.resolve({ count: matching.length });
       },
+      create: ({ data }) => {
+        const row = {
+          ...fakeBed(),
+          ...data,
+          id: typeof data["id"] === "string" ? data["id"] : randomUUID(),
+          facilityId: typeof data["facilityId"] === "string" ? data["facilityId"] : "fac-1",
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        } as unknown as FakeBedRow;
+        state.beds.push(row);
+        return Promise.resolve({ ...row });
+      },
+      update: ({ where, data }) => {
+        const row = state.beds.find((candidate) => matchesWhere(candidate, where));
+        if (row === undefined) return Promise.reject(new Error("Bed not found"));
+        applyData(row, data);
+        return Promise.resolve({ ...row });
+      },
+      delete: ({ where }) => {
+        const idx = state.beds.findIndex((candidate) => matchesWhere(candidate, where));
+        if (idx === -1) return Promise.reject(new Error("Bed not found"));
+        const [deleted] = state.beds.splice(idx, 1);
+        return Promise.resolve({ ...deleted! });
+      },
     },
     ward: {
       findMany: ({ where = {}, orderBy, include }) => {
@@ -4037,6 +4069,35 @@ export function createFakeDb(): FakeDb {
         const withRelations = state.wards.map((w) => withWardRelations(w, include));
         const filtered = withRelations.filter((w) => matchesWhere(w, where));
         return Promise.resolve(sortRows(filtered, orderBy) as FakeWardRowWithBeds[]);
+      },
+      findFirst: ({ where, include }) => {
+        const withRelations = state.wards.map((w) => withWardRelations(w, include));
+        const row = withRelations.find((candidate) => matchesWhere(candidate, where));
+        return Promise.resolve(row === undefined ? null : { ...row });
+      },
+      create: ({ data }) => {
+        const row = {
+          ...fakeWard(),
+          ...data,
+          id: typeof data["id"] === "string" ? data["id"] : randomUUID(),
+          facilityId: typeof data["facilityId"] === "string" ? data["facilityId"] : "fac-1",
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        } as unknown as FakeWardRow;
+        state.wards.push(row);
+        return Promise.resolve({ ...row });
+      },
+      update: ({ where, data }) => {
+        const row = state.wards.find((candidate) => matchesWhere(candidate, where));
+        if (row === undefined) return Promise.reject(new Error("Ward not found"));
+        applyData(row, data);
+        return Promise.resolve({ ...row });
+      },
+      delete: ({ where }) => {
+        const idx = state.wards.findIndex((candidate) => matchesWhere(candidate, where));
+        if (idx === -1) return Promise.reject(new Error("Ward not found"));
+        const [deleted] = state.wards.splice(idx, 1);
+        return Promise.resolve({ ...deleted! });
       },
     },
     admission: {
@@ -4062,6 +4123,12 @@ export function createFakeDb(): FakeDb {
           facilityId: typeof data["facilityId"] === "string" ? data["facilityId"] : "fac-1",
         } as unknown as FakeAdmissionRow;
         state.admissions.push(row);
+        return Promise.resolve(withAdmissionRelations(row, include));
+      },
+      update: ({ where, data, include }) => {
+        const row = state.admissions.find((candidate) => matchesWhere(candidate, where));
+        if (row === undefined) return Promise.reject(new Error("Admission not found"));
+        applyData(row, data);
         return Promise.resolve(withAdmissionRelations(row, include));
       },
     },

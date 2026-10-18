@@ -37,14 +37,31 @@ import { assertPermission } from "../../platform/auth/rbac.js";
 import { formatBusinessId, newId } from "../../shared/ids.js";
 import {
   claimAdmissionBed,
+  countBedsInWard,
   createAdmissionRow,
+  createBed as repoCreateBed,
+  createWard as repoCreateWard,
+  deleteBed as repoDeleteBed,
+  deleteWard as repoDeleteWard,
+  dischargeAdmission as repoDischargeAdmission,
+  findActiveAdmissionForBed,
   findAdmissionBed,
+  findAdmissionByIdOrBusinessId,
   findAdmissions,
-  findOpenBedAdmission,
+  findAllWards,
+  findBedById,
+  findBedByLabel,
+  findBedsByWard,
   findConsultants,
+  findOpenBedAdmission,
   findOpenPatientAdmission,
   findPatientForAdmission,
+  findWardByCode,
+  findWardById,
+  findWardByName,
   findWards,
+  updateBed as repoUpdateBed,
+  updateWard as repoUpdateWard,
   type AdmissionRow,
   type BedRow,
   type ConsultantRow,
@@ -56,7 +73,15 @@ import type {
   BedsQuery,
   BedWire,
   CreateAdmissionInput,
+  CreateBedInput,
+  CreateWardInput,
+  DetailedBedWire,
+  DetailedWardWire,
+  DischargeAdmissionInput,
   DischargeWire,
+  UpdateBedInput,
+  UpdateWardInput,
+  WardDetailWire,
   WardWire,
 } from "./schemas.js";
 
@@ -306,3 +331,646 @@ export function createAdmission(input: CreateAdmissionInput): Promise<AdmissionW
     isolationLevel: "Serializable",
   });
 }
+
+/* ---------------------------------------------------- ward management */
+
+export async function listDetailedWards(): Promise<DetailedWardWire[]> {
+  const facilityId = requireFacilityId();
+  return withReadTransaction(
+    async (tx) => {
+      const wards = await findAllWards(tx, facilityId);
+      const occupants = await loadOccupants(tx, facilityId, undefined);
+      const consultants = await consultantIndex(tx, [...occupants.values()]);
+
+      return wards.map((ward) => {
+        const beds = ward.beds;
+        const bedCount = beds.length;
+        let occupiedCount = 0;
+        let availableCount = 0;
+        let cleaningCount = 0;
+        let reservedCount = 0;
+
+        for (const bed of beds) {
+          if (occupants.has(bed.id) || bed.status === "Occupied") {
+            occupiedCount++;
+          } else if (bed.status === "Available") {
+            availableCount++;
+          } else if (bed.status === "Cleaning") {
+            cleaningCount++;
+          } else if (bed.status === "Reserved") {
+            reservedCount++;
+          }
+        }
+
+        const consultantName = ward.consultantId ? consultants.get(ward.consultantId) ?? null : null;
+
+        return {
+          id: ward.id,
+          name: ward.name,
+          code: ward.code,
+          clinicId: ward.clinicId,
+          departmentId: ward.clinicId,
+          departmentName: ward.clinic?.name ?? null,
+          consultantId: ward.consultantId,
+          consultantName,
+          dailyCharge: Number(ward.dailyCharge),
+          active: ward.active,
+          sortOrder: ward.sortOrder,
+          bedCount,
+          occupiedCount,
+          availableCount,
+          cleaningCount,
+          reservedCount,
+          createdAt: ward.createdAt.toISOString(),
+          updatedAt: ward.updatedAt.toISOString(),
+        };
+      });
+    },
+    { facilityId },
+  );
+}
+
+export async function getWardDetails(id: string): Promise<WardDetailWire> {
+  const facilityId = requireFacilityId();
+  return withReadTransaction(
+    async (tx) => {
+      const ward = await findWardById(tx, facilityId, id);
+      if (ward === null) throw new NotFoundError("Ward", id);
+
+      const occupants = await loadOccupants(tx, facilityId, undefined);
+      const consultants = await consultantIndex(tx, [...occupants.values()]);
+
+      let occupiedCount = 0;
+      let availableCount = 0;
+      let cleaningCount = 0;
+      let reservedCount = 0;
+
+      const detailedBeds: DetailedBedWire[] = ward.beds.map((bed) => {
+        const occupant = occupants.get(bed.id);
+        const since = occupant === undefined ? null : (occupant.bedChargeStartsAt ?? occupant.admittedAt);
+        const consultant = occupant === undefined ? undefined : displayName(consultants, occupant.consultantId);
+
+        const isOccupied = occupant !== undefined || bed.status === "Occupied";
+        if (isOccupied) occupiedCount++;
+        else if (bed.status === "Available") availableCount++;
+        else if (bed.status === "Cleaning") cleaningCount++;
+        else if (bed.status === "Reserved") reservedCount++;
+
+        return {
+          id: bed.id,
+          wardId: ward.id,
+          wardName: ward.name,
+          wardCode: ward.code,
+          label: bed.label,
+          status: (isOccupied ? "Occupied" : bed.status) as BedStatusWire,
+          dailyCharge: Number(bed.dailyCharge > 0 ? bed.dailyCharge : ward.dailyCharge),
+          notes: bed.notes,
+          active: bed.active,
+          sortOrder: bed.sortOrder,
+          ...(occupant === undefined
+            ? {}
+            : {
+                patientEmrId: occupant.patient.emrId,
+                patientName: `${occupant.patient.firstName} ${occupant.patient.lastName}`,
+                admissionId: occupant.admissionId,
+              }),
+          ...(since === null ? {} : { admittedAt: since.toISOString() }),
+          ...(consultant === undefined ? {} : { consultant }),
+          createdAt: bed.createdAt.toISOString(),
+          updatedAt: bed.updatedAt.toISOString(),
+        };
+      });
+
+      return {
+        id: ward.id,
+        name: ward.name,
+        code: ward.code,
+        clinicId: ward.clinicId,
+        departmentId: ward.clinicId,
+        departmentName: ward.clinic?.name ?? null,
+        consultantId: ward.consultantId,
+        consultantName: ward.consultantId ? consultants.get(ward.consultantId) ?? null : null,
+        dailyCharge: Number(ward.dailyCharge),
+        active: ward.active,
+        sortOrder: ward.sortOrder,
+        bedCount: ward.beds.length,
+        occupiedCount,
+        availableCount,
+        cleaningCount,
+        reservedCount,
+        createdAt: ward.createdAt.toISOString(),
+        updatedAt: ward.updatedAt.toISOString(),
+        beds: detailedBeds,
+      };
+    },
+    { facilityId },
+  );
+}
+
+export async function createWard(input: CreateWardInput): Promise<DetailedWardWire> {
+  const actor = requireActor();
+  assertPermission(actor.permissions, PERMISSIONS.INPATIENT_WRITE);
+  const facilityId = requireFacilityId();
+
+  return withTenantTransaction(
+    async (tx) => {
+      const codeClash = await findWardByCode(tx, facilityId, input.code.toUpperCase());
+      if (codeClash !== null) {
+        throw new ConflictError("A ward with this code already exists in this facility.", {
+          details: { code: input.code },
+        });
+      }
+
+      const nameClash = await findWardByName(tx, facilityId, input.name);
+      if (nameClash !== null) {
+        throw new ConflictError("A ward with this name already exists in this facility.", {
+          details: { name: input.name },
+        });
+      }
+
+      let clinicId: string | null = null;
+      const targetDeptId = input.clinicId ?? input.departmentId;
+      if (targetDeptId) {
+        const c = await tx.clinic.findFirst({ where: { id: targetDeptId, facilityId } });
+        if (c) {
+          clinicId = c.id;
+        } else {
+          const d = await tx.department.findFirst({ where: { id: targetDeptId, facilityId } });
+          if (d) {
+            let matchingClinic = await tx.clinic.findFirst({ where: { name: d.name, facilityId } });
+            if (!matchingClinic) {
+              matchingClinic = await tx.clinic.create({
+                data: {
+                  id: newId(),
+                  facilityId,
+                  name: d.name,
+                  active: true,
+                },
+              });
+            }
+            clinicId = matchingClinic.id;
+          }
+        }
+      }
+
+      const row = await repoCreateWard(tx, {
+        id: newId(),
+        facilityId,
+        name: input.name,
+        code: input.code.toUpperCase(),
+        clinicId,
+        consultantId: input.consultantId ?? null,
+        dailyCharge: input.dailyCharge ?? 0,
+        active: input.active ?? true,
+        sortOrder: input.sortOrder ?? 0,
+      });
+
+      await writeAudit(tx, {
+        action: "inpatient.ward_created",
+        entityType: "ward",
+        entityId: row.id,
+        after: { name: row.name, code: row.code, clinicId: row.clinicId },
+      });
+
+      return {
+        id: row.id,
+        name: row.name,
+        code: row.code,
+        clinicId: row.clinicId,
+        departmentId: row.clinicId,
+        departmentName: row.clinic?.name ?? null,
+        consultantId: row.consultantId,
+        consultantName: null,
+        dailyCharge: Number(row.dailyCharge),
+        active: row.active,
+        sortOrder: row.sortOrder,
+        bedCount: 0,
+        occupiedCount: 0,
+        availableCount: 0,
+        cleaningCount: 0,
+        reservedCount: 0,
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+      };
+    },
+    { facilityId },
+  );
+}
+
+export async function updateWard(id: string, input: UpdateWardInput): Promise<DetailedWardWire> {
+  const actor = requireActor();
+  assertPermission(actor.permissions, PERMISSIONS.INPATIENT_WRITE);
+  const facilityId = requireFacilityId();
+
+  return withTenantTransaction(
+    async (tx) => {
+      const existing = await findWardById(tx, facilityId, id);
+      if (existing === null) throw new NotFoundError("Ward", id);
+
+      if (input.code && input.code.toUpperCase() !== existing.code) {
+        const codeClash = await findWardByCode(tx, facilityId, input.code.toUpperCase());
+        if (codeClash !== null && codeClash.id !== id) {
+          throw new ConflictError("A ward with this code already exists in this facility.");
+        }
+      }
+
+      if (input.name && input.name !== existing.name) {
+        const nameClash = await findWardByName(tx, facilityId, input.name);
+        if (nameClash !== null && nameClash.id !== id) {
+          throw new ConflictError("A ward with this name already exists in this facility.");
+        }
+      }
+
+      let clinicId = existing.clinicId;
+      const targetDeptId = input.clinicId ?? input.departmentId;
+      if (targetDeptId !== undefined) {
+        if (targetDeptId === null) {
+          clinicId = null;
+        } else {
+          const c = await tx.clinic.findFirst({ where: { id: targetDeptId, facilityId } });
+          if (c) {
+            clinicId = c.id;
+          } else {
+            const d = await tx.department.findFirst({ where: { id: targetDeptId, facilityId } });
+            if (d) {
+              let matchingClinic = await tx.clinic.findFirst({ where: { name: d.name, facilityId } });
+              if (!matchingClinic) {
+                matchingClinic = await tx.clinic.create({
+                  data: { id: newId(), facilityId, name: d.name, active: true },
+                });
+              }
+              clinicId = matchingClinic.id;
+            }
+          }
+        }
+      }
+
+      const row = await repoUpdateWard(tx, id, {
+        ...(input.name ? { name: input.name } : {}),
+        ...(input.code ? { code: input.code.toUpperCase() } : {}),
+        ...(targetDeptId !== undefined ? { clinicId } : {}),
+        ...(input.consultantId !== undefined ? { consultantId: input.consultantId } : {}),
+        ...(input.dailyCharge !== undefined ? { dailyCharge: input.dailyCharge } : {}),
+        ...(input.active !== undefined ? { active: input.active } : {}),
+        ...(input.sortOrder !== undefined ? { sortOrder: input.sortOrder } : {}),
+      });
+
+      await writeAudit(tx, {
+        action: "inpatient.ward_updated",
+        entityType: "ward",
+        entityId: id,
+        before: { name: existing.name, code: existing.code },
+        after: { name: row.name, code: row.code },
+      });
+
+      const occupants = await loadOccupants(tx, facilityId, undefined);
+      let occupiedCount = 0;
+      let availableCount = 0;
+      let cleaningCount = 0;
+      let reservedCount = 0;
+
+      for (const bed of existing.beds) {
+        if (occupants.has(bed.id) || bed.status === "Occupied") occupiedCount++;
+        else if (bed.status === "Available") availableCount++;
+        else if (bed.status === "Cleaning") cleaningCount++;
+        else if (bed.status === "Reserved") reservedCount++;
+      }
+
+      return {
+        id: row.id,
+        name: row.name,
+        code: row.code,
+        clinicId: row.clinicId,
+        departmentId: row.clinicId,
+        departmentName: row.clinic?.name ?? null,
+        consultantId: row.consultantId,
+        consultantName: null,
+        dailyCharge: Number(row.dailyCharge),
+        active: row.active,
+        sortOrder: row.sortOrder,
+        bedCount: existing.beds.length,
+        occupiedCount,
+        availableCount,
+        cleaningCount,
+        reservedCount,
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+      };
+    },
+    { facilityId },
+  );
+}
+
+export async function deleteWard(id: string): Promise<void> {
+  const actor = requireActor();
+  assertPermission(actor.permissions, PERMISSIONS.INPATIENT_WRITE);
+  const facilityId = requireFacilityId();
+
+  await withTenantTransaction(
+    async (tx) => {
+      const existing = await findWardById(tx, facilityId, id);
+      if (existing === null) throw new NotFoundError("Ward", id);
+
+      const bedCount = await countBedsInWard(tx, id);
+      if (bedCount > 0) {
+        throw new ConflictError("Cannot delete a ward with configured beds. Please remove or reassign beds first.", {
+          details: { bedCount },
+        });
+      }
+
+      await repoDeleteWard(tx, id);
+      await writeAudit(tx, {
+        action: "inpatient.ward_deleted",
+        entityType: "ward",
+        entityId: id,
+        before: { name: existing.name, code: existing.code },
+      });
+    },
+    { facilityId },
+  );
+}
+
+/* ---------------------------------------------------- bed management */
+
+export async function listDetailedBeds(wardId?: string): Promise<DetailedBedWire[]> {
+  const facilityId = requireFacilityId();
+  return withReadTransaction(
+    async (tx) => {
+      const beds = await findBedsByWard(tx, facilityId, wardId);
+      const occupants = await loadOccupants(tx, facilityId, undefined);
+      const consultants = await consultantIndex(tx, [...occupants.values()]);
+
+      return beds.map((bed) => {
+        const occupant = occupants.get(bed.id);
+        const since = occupant === undefined ? null : (occupant.bedChargeStartsAt ?? occupant.admittedAt);
+        const consultant = occupant === undefined ? undefined : displayName(consultants, occupant.consultantId);
+        const isOccupied = occupant !== undefined || bed.status === "Occupied";
+
+        return {
+          id: bed.id,
+          wardId: bed.wardId,
+          wardName: bed.ward.name,
+          wardCode: bed.ward.code,
+          label: bed.label,
+          status: (isOccupied ? "Occupied" : bed.status) as BedStatusWire,
+          dailyCharge: Number(bed.dailyCharge),
+          notes: bed.notes,
+          active: bed.active,
+          sortOrder: bed.sortOrder,
+          ...(occupant === undefined
+            ? {}
+            : {
+                patientEmrId: occupant.patient.emrId,
+                patientName: `${occupant.patient.firstName} ${occupant.patient.lastName}`,
+                admissionId: occupant.admissionId,
+              }),
+          ...(since === null ? {} : { admittedAt: since.toISOString() }),
+          ...(consultant === undefined ? {} : { consultant }),
+          createdAt: bed.createdAt.toISOString(),
+          updatedAt: bed.updatedAt.toISOString(),
+        };
+      });
+    },
+    { facilityId },
+  );
+}
+
+export async function getBedDetails(id: string): Promise<DetailedBedWire> {
+  const facilityId = requireFacilityId();
+  return withReadTransaction(
+    async (tx) => {
+      const bed = await findBedById(tx, facilityId, id);
+      if (bed === null) throw new NotFoundError("Bed", id);
+
+      const occupant = await findActiveAdmissionForBed(tx, facilityId, id);
+      const consultant = occupant?.consultantId
+        ? (await findConsultants(tx, [occupant.consultantId]))[0]
+        : undefined;
+
+      const isOccupied = occupant !== null || bed.status === "Occupied";
+      const since = occupant === null ? null : (occupant.bedChargeStartsAt ?? occupant.admittedAt);
+
+      return {
+        id: bed.id,
+        wardId: bed.wardId,
+        wardName: bed.ward.name,
+        wardCode: bed.ward.code,
+        label: bed.label,
+        status: (isOccupied ? "Occupied" : bed.status) as BedStatusWire,
+        dailyCharge: Number(bed.dailyCharge > 0 ? bed.dailyCharge : bed.ward.dailyCharge),
+        notes: bed.notes,
+        active: bed.active,
+        sortOrder: bed.sortOrder,
+        ...(occupant === null
+          ? {}
+          : {
+              patientEmrId: occupant.patient.emrId,
+              patientName: `${occupant.patient.firstName} ${occupant.patient.lastName}`,
+              admissionId: occupant.admissionId,
+              diagnosis: occupant.diagnosis,
+            }),
+        ...(since === null ? {} : { admittedAt: since.toISOString() }),
+        ...(consultant ? { consultant: toName(consultant) } : {}),
+        createdAt: bed.createdAt.toISOString(),
+        updatedAt: bed.updatedAt.toISOString(),
+      };
+    },
+    { facilityId },
+  );
+}
+
+export async function createBed(input: CreateBedInput): Promise<DetailedBedWire> {
+  const actor = requireActor();
+  assertPermission(actor.permissions, PERMISSIONS.INPATIENT_WRITE);
+  const facilityId = requireFacilityId();
+
+  return withTenantTransaction(
+    async (tx) => {
+      const ward = await findWardById(tx, facilityId, input.wardId);
+      if (ward === null) throw new NotFoundError("Ward", input.wardId);
+
+      const labelClash = await findBedByLabel(tx, facilityId, input.label);
+      if (labelClash !== null) {
+        throw new ConflictError("A bed with this label already exists in this facility.", {
+          details: { label: input.label },
+        });
+      }
+
+      const row = await repoCreateBed(tx, {
+        id: newId(),
+        facilityId,
+        wardId: input.wardId,
+        label: input.label,
+        status: input.status ?? "Available",
+        dailyCharge: input.dailyCharge ?? ward.dailyCharge,
+        notes: input.notes ?? null,
+        active: input.active ?? true,
+        sortOrder: input.sortOrder ?? 0,
+      });
+
+      await writeAudit(tx, {
+        action: "inpatient.bed_created",
+        entityType: "bed",
+        entityId: row.id,
+        after: { label: row.label, wardId: row.wardId, status: row.status },
+      });
+
+      return {
+        id: row.id,
+        wardId: ward.id,
+        wardName: ward.name,
+        wardCode: ward.code,
+        label: row.label,
+        status: row.status as BedStatusWire,
+        dailyCharge: Number(row.dailyCharge),
+        notes: row.notes,
+        active: row.active,
+        sortOrder: row.sortOrder,
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+      };
+    },
+    { facilityId },
+  );
+}
+
+export async function updateBed(id: string, input: UpdateBedInput): Promise<DetailedBedWire> {
+  const actor = requireActor();
+  assertPermission(actor.permissions, PERMISSIONS.INPATIENT_WRITE);
+  const facilityId = requireFacilityId();
+
+  return withTenantTransaction(
+    async (tx) => {
+      const existing = await findBedById(tx, facilityId, id);
+      if (existing === null) throw new NotFoundError("Bed", id);
+
+      if (input.label && input.label !== existing.label) {
+        const labelClash = await findBedByLabel(tx, facilityId, input.label);
+        if (labelClash !== null && labelClash.id !== id) {
+          throw new ConflictError("A bed with this label already exists in this facility.");
+        }
+      }
+
+      const occupant = await findActiveAdmissionForBed(tx, facilityId, id);
+      if (occupant !== null && input.status && input.status !== "Occupied") {
+        throw new ConflictError("Cannot change status of a bed with an active patient. Discharge the patient first.");
+      }
+
+      const row = await repoUpdateBed(tx, id, {
+        ...(input.label ? { label: input.label } : {}),
+        ...(input.dailyCharge !== undefined ? { dailyCharge: input.dailyCharge } : {}),
+        ...(input.status ? { status: input.status } : {}),
+        ...(input.notes !== undefined ? { notes: input.notes } : {}),
+        ...(input.active !== undefined ? { active: input.active } : {}),
+        ...(input.sortOrder !== undefined ? { sortOrder: input.sortOrder } : {}),
+      });
+
+      await writeAudit(tx, {
+        action: "inpatient.bed_updated",
+        entityType: "bed",
+        entityId: id,
+        before: { label: existing.label, status: existing.status },
+        after: { label: row.label, status: row.status },
+      });
+
+      return {
+        id: row.id,
+        wardId: existing.ward.id,
+        wardName: existing.ward.name,
+        wardCode: existing.ward.code,
+        label: row.label,
+        status: row.status as BedStatusWire,
+        dailyCharge: Number(row.dailyCharge),
+        notes: row.notes,
+        active: row.active,
+        sortOrder: row.sortOrder,
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+      };
+    },
+    { facilityId },
+  );
+}
+
+export async function deleteBed(id: string): Promise<void> {
+  const actor = requireActor();
+  assertPermission(actor.permissions, PERMISSIONS.INPATIENT_WRITE);
+  const facilityId = requireFacilityId();
+
+  await withTenantTransaction(
+    async (tx) => {
+      const existing = await findBedById(tx, facilityId, id);
+      if (existing === null) throw new NotFoundError("Bed", id);
+
+      const occupant = await findActiveAdmissionForBed(tx, facilityId, id);
+      if (occupant !== null || existing.status === "Occupied") {
+        throw new ConflictError("Cannot delete an occupied bed with an active admission.");
+      }
+
+      await repoDeleteBed(tx, id);
+      await writeAudit(tx, {
+        action: "inpatient.bed_deleted",
+        entityType: "bed",
+        entityId: id,
+        before: { label: existing.label, wardId: existing.wardId },
+      });
+    },
+    { facilityId },
+  );
+}
+
+/* ---------------------------------------------------- discharge */
+
+export async function dischargeAdmission(
+  admissionIdentifier: string,
+  input: DischargeAdmissionInput,
+): Promise<AdmissionWire> {
+  const actor = requireActor();
+  assertPermission(actor.permissions, PERMISSIONS.INPATIENT_DISCHARGE);
+  const facilityId = requireFacilityId();
+
+  return withTenantTransaction(
+    async (tx) => {
+      const admission = await findAdmissionByIdOrBusinessId(tx, facilityId, admissionIdentifier);
+      if (admission === null) throw new NotFoundError("Admission", admissionIdentifier);
+
+      if (admission.dischargedAt !== null) {
+        throw new ConflictError("This admission has already been discharged.");
+      }
+
+      const now = new Date();
+      const updated = await repoDischargeAdmission(tx, admission.id, {
+        dischargeType: input.dischargeType,
+        dischargeSummary: input.dischargeSummary ?? null,
+        dischargedToFacilityName: input.dischargedToFacilityName ?? null,
+        dischargedAt: now,
+        dischargeFormCompletedAt: now,
+      });
+
+      // Free the bed if assigned
+      if (admission.bedId) {
+        await tx.bed.update({
+          where: { id: admission.bedId },
+          data: {
+            status: input.nextBedStatus ?? "Cleaning",
+            reservedForPatientId: null,
+            reservedUntil: null,
+          },
+        });
+      }
+
+      await writeAudit(tx, {
+        action: "inpatient.discharged",
+        entityType: "admission",
+        entityId: admission.id,
+        businessId: admission.admissionId,
+        after: { dischargeType: input.dischargeType, bedId: admission.bedId },
+      });
+
+      const consultants = await consultantIndex(tx, [updated]);
+      return toAdmissionWire(updated, consultants);
+    },
+    { facilityId },
+  );
+}
+

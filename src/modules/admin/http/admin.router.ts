@@ -30,6 +30,7 @@ import { validate } from "../../../http/middleware/validate.js";
 import { created, noContent, ok, sendPaginated } from "../../../http/response.js";
 import * as service from "../service.js";
 import {
+  assignStaffSchema,
   categoryBodySchema,
   categoryIdParam,
   departmentBodySchema,
@@ -169,6 +170,28 @@ export function adminRouter(): Router {
     },
   );
 
+  router.get(
+    "/departments/:id/staff",
+    requirePermission(PERMISSIONS.ADMIN_MANAGE_USERS),
+    validate({ params: departmentIdParam }),
+    async (req, res) => {
+      const { id } = departmentIdParam.parse(req.params);
+      ok(res, await service.listDepartmentStaff(id));
+    },
+  );
+
+  router.post(
+    "/departments/:id/staff",
+    requirePermission(PERMISSIONS.ADMIN_MANAGE_USERS),
+    requireJsonBody,
+    validate({ params: departmentIdParam, body: assignStaffSchema }),
+    async (req, res) => {
+      const { id } = departmentIdParam.parse(req.params);
+      const { userIds } = assignStaffSchema.parse(req.body);
+      ok(res, await service.assignStaffToDepartment(id, userIds, facts(req)));
+    },
+  );
+
   /* --------------------------------------------------------- user categories */
 
   router.get(
@@ -209,6 +232,28 @@ export function adminRouter(): Router {
       const { id } = categoryIdParam.parse(req.params);
       await service.deleteCategory(id, facts(req));
       noContent(res);
+    },
+  );
+
+  router.get(
+    "/user-categories/:id/staff",
+    requirePermission(PERMISSIONS.ADMIN_MANAGE_USERS),
+    validate({ params: categoryIdParam }),
+    async (req, res) => {
+      const { id } = categoryIdParam.parse(req.params);
+      ok(res, await service.listCategoryStaff(id));
+    },
+  );
+
+  router.post(
+    "/user-categories/:id/staff",
+    requirePermission(PERMISSIONS.ADMIN_MANAGE_USERS),
+    requireJsonBody,
+    validate({ params: categoryIdParam, body: assignStaffSchema }),
+    async (req, res) => {
+      const { id } = categoryIdParam.parse(req.params);
+      const { userIds } = assignStaffSchema.parse(req.body);
+      ok(res, await service.assignStaffToCategory(id, userIds, facts(req)));
     },
   );
 
