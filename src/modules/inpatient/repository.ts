@@ -370,7 +370,7 @@ export function findActiveAdmissionForBed(tx: Tx, facilityId: string, bedId: str
           firstName: true,
           lastName: true,
           dateOfBirth: true,
-          gender: true,
+          sex: true,
         },
       },
     },
