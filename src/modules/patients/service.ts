@@ -213,8 +213,32 @@ export function searchPatients(query: PatientSearchQuery): Promise<PatientSearch
 import { ID_SERIES } from "../../config/constants.js";
 import { formatBusinessId } from "../../shared/ids.js";
 import { nextBusinessId, withTenantTransaction } from "../../platform/db/transaction.js";
-import { createPatientRow } from "./repository.js";
-import type { CreatePatientInput } from "./schemas.js";
+import {
+  createAllergenRow,
+  createPatientReferralRow,
+  createPatientRow,
+  createVitalReadingRow,
+  deletePatientRow,
+  recordPatientPaymentRow,
+  updatePatientRow,
+} from "./repository.js";
+import type {
+  AddAllergenInput,
+  CollectVitalsInput,
+  CreatePatientInput,
+  CreateReferralInput,
+  PatientPaymentInput,
+  UpdatePatientInput,
+} from "./schemas.js";
+import { currentContext } from "../../http/middleware/request-context.js";
+import { writeAudit } from "../../platform/audit/writer.js";
+import { ewsFrom } from "../nursing/domain/ews.js";
+import type { Prisma } from "@prisma/client";
+
+function auditMeta(): { requestId?: string } {
+  const reqId = currentContext()?.requestId;
+  return reqId ? { requestId: reqId } : {};
+}
 
 /** `POST /api/v1/patients` — registers a new patient with auto-generated EMR ID. */
 export function createPatient(input: CreatePatientInput): Promise<PatientWire> {
@@ -257,3 +281,303 @@ export function createPatient(input: CreatePatientInput): Promise<PatientWire> {
     { facilityId },
   );
 }
+
+/** `PATCH /api/v1/patients/*emrId` — updates patient details. */
+export function updatePatient(emrId: string, input: UpdatePatientInput): Promise<PatientWire> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const existing = await findByEmrId(tx, facilityId, emrId, new Date());
+      if (!existing || existing.deletedAt !== null) {
+        throw new NotFoundError("Patient", emrId);
+      }
+      const now = new Date();
+      const patch: Prisma.PatientUpdateInput = {};
+      if (input.firstName !== undefined) patch.firstName = input.firstName;
+      if (input.lastName !== undefined) patch.lastName = input.lastName;
+      if (input.middleName !== undefined) patch.middleName = input.middleName;
+      if (input.dateOfBirth !== undefined) patch.dateOfBirth = new Date(`${input.dateOfBirth}T00:00:00.000Z`);
+      if (input.sex !== undefined) patch.sex = input.sex;
+      if (input.phone !== undefined) patch.phone = input.phone;
+      if (input.email !== undefined) patch.email = input.email === "" ? null : input.email;
+      if (input.bloodGroup !== undefined) patch.bloodGroup = input.bloodGroup;
+      if (input.address !== undefined) patch.address = input.address;
+      if (input.city !== undefined) patch.city = input.city;
+      if (input.state !== undefined) patch.state = input.state;
+      if (input.country !== undefined) patch.country = input.country;
+      if (input.billingProfile !== undefined) patch.billingProfile = input.billingProfile;
+      if (input.insurer !== undefined) patch.insurerName = input.insurer;
+      if (input.policyNumber !== undefined) patch.policyNumber = input.policyNumber;
+      if (input.creditLimit !== undefined) patch.creditLimit = input.creditLimit;
+      if (input.notes !== undefined) patch.notes = input.notes;
+
+      const updated = await updatePatientRow(tx, facilityId, emrId, patch, now);
+      if (!updated) throw new NotFoundError("Patient", emrId);
+
+      await writeAudit(
+        tx,
+        {
+          action: "patient.updated",
+          entityType: "patient",
+          entityId: updated.id,
+          businessId: emrId,
+          after: { emrId, ...input },
+        },
+        auditMeta(),
+      );
+
+      return toPatientWire(updated);
+    },
+    { facilityId },
+  );
+}
+
+/** `DELETE /api/v1/patients/*emrId` — soft-deletes a patient record. */
+export function deletePatient(emrId: string): Promise<void> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const existing = await findByEmrId(tx, facilityId, emrId, new Date());
+      if (!existing || existing.deletedAt !== null) {
+        throw new NotFoundError("Patient", emrId);
+      }
+      const now = new Date();
+      await deletePatientRow(tx, facilityId, emrId, now);
+
+      await writeAudit(
+        tx,
+        {
+          action: "patient.updated",
+          entityType: "patient",
+          entityId: existing.id,
+          businessId: emrId,
+          after: { deletedAt: now.toISOString() },
+        },
+        auditMeta(),
+      );
+    },
+    { facilityId },
+  );
+}
+
+/** `POST /api/v1/patients/vitals` — records vital signs for a patient. */
+export function collectVitals(input: CollectVitalsInput): Promise<any> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const patient = await findByEmrId(tx, facilityId, input.emrId, new Date());
+      if (!patient || patient.deletedAt !== null) {
+        throw new NotFoundError("Patient", input.emrId);
+      }
+      const ctx = currentContext();
+      const now = new Date();
+
+      const result = await createVitalReadingRow(
+        tx,
+        facilityId,
+        patient.id,
+        input,
+        { userId: ctx?.actor?.userId, displayName: ctx?.actor?.displayName ?? "Staff" },
+        now,
+      );
+
+      let ews = null;
+      if (
+        input.respiratoryRate != null &&
+        input.spo2 != null &&
+        input.temperature != null &&
+        input.systolicBp != null &&
+        input.pulse != null &&
+        input.avpu != null
+      ) {
+        const avpuCode =
+          input.avpu === "Alert"
+            ? "A"
+            : input.avpu === "Voice"
+              ? "V"
+              : input.avpu === "Pain"
+                ? "P"
+                : "U";
+        const ewsVitals: {
+          respiratoryRate: number;
+          oxygenSaturation: number;
+          temperature: number;
+          systolic: number;
+          pulse: number;
+          avpu: "A" | "V" | "P" | "U";
+          diastolic?: number;
+        } = {
+          respiratoryRate: input.respiratoryRate,
+          oxygenSaturation: input.spo2,
+          temperature: input.temperature,
+          systolic: input.systolicBp,
+          pulse: input.pulse,
+          avpu: avpuCode as "A" | "V" | "P" | "U",
+        };
+        if (input.diastolicBp != null) {
+          ewsVitals.diastolic = input.diastolicBp;
+        }
+        ews = ewsFrom(ewsVitals);
+      }
+
+      await writeAudit(
+        tx,
+        {
+          action: "nursing.vitals_recorded",
+          entityType: "vital_reading",
+          entityId: result.id,
+          businessId: input.emrId,
+          after: { ...input, ewsScore: ews?.score },
+        },
+        auditMeta(),
+      );
+
+      return {
+        ...result,
+        patientEmrId: input.emrId,
+        ews,
+      };
+    },
+    { facilityId },
+  );
+}
+
+/** `POST /api/v1/patients/allergens` — adds a recorded allergy for a patient. */
+export function addAllergen(input: AddAllergenInput): Promise<AllergenWire> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const patient = await findByEmrId(tx, facilityId, input.emrId, new Date());
+      if (!patient || patient.deletedAt !== null) {
+        throw new NotFoundError("Patient", input.emrId);
+      }
+      const now = new Date();
+      const row = await createAllergenRow(
+        tx,
+        facilityId,
+        patient.id,
+        {
+          category: input.category,
+          allergen: input.allergen,
+          reaction: input.reaction,
+          severity: input.severity,
+        },
+        now,
+      );
+
+      await writeAudit(
+        tx,
+        {
+          action: "patient.updated",
+          entityType: "allergen",
+          entityId: row.id,
+          businessId: input.emrId,
+          after: input,
+        },
+        auditMeta(),
+      );
+
+      return toAllergenWire(row);
+    },
+    { facilityId },
+  );
+}
+
+/** `POST /api/v1/patients/payments` — records payment towards outstanding balance. */
+export function recordPatientPayment(input: PatientPaymentInput): Promise<{
+  paymentId: string;
+  reference: string;
+  outstandingBalance: number;
+}> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const patient = await findByEmrId(tx, facilityId, input.emrId, new Date());
+      if (!patient || patient.deletedAt !== null) {
+        throw new NotFoundError("Patient", input.emrId);
+      }
+      const ctx = currentContext();
+      const now = new Date();
+
+      const result = await recordPatientPaymentRow(
+        tx,
+        facilityId,
+        patient,
+        input,
+        { userId: ctx?.actor?.userId },
+        now,
+      );
+
+      await writeAudit(
+        tx,
+        {
+          action: "billing.payment_recorded",
+          entityType: "payment",
+          entityId: result.paymentId,
+          businessId: result.reference,
+          after: {
+            patientEmrId: input.emrId,
+            amount: input.amount,
+            method: input.method,
+            outstandingBalance: result.newBalance,
+          },
+        },
+        auditMeta(),
+      );
+
+      return {
+        paymentId: result.paymentId,
+        reference: result.reference,
+        outstandingBalance: result.newBalance,
+      };
+    },
+    { facilityId },
+  );
+}
+
+/** `POST /api/v1/patients/referrals` — records a referral for a patient. */
+export function createReferral(input: CreateReferralInput): Promise<{
+  id: string;
+  referralReason: string;
+  createdAt: string;
+}> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const patient = await findByEmrId(tx, facilityId, input.emrId, new Date());
+      if (!patient || patient.deletedAt !== null) {
+        throw new NotFoundError("Patient", input.emrId);
+      }
+      const ctx = currentContext();
+      const now = new Date();
+
+      const result = await createPatientReferralRow(
+        tx,
+        facilityId,
+        patient.id,
+        input,
+        { displayName: ctx?.actor?.displayName ?? "Staff" },
+        now,
+      );
+
+      await writeAudit(
+        tx,
+        {
+          action: "patient.updated",
+          entityType: "referral",
+          entityId: result.id,
+          businessId: input.emrId,
+          after: input,
+        },
+        auditMeta(),
+      );
+
+      return {
+        id: result.id,
+        referralReason: result.referralReason,
+        createdAt: result.createdAt.toISOString(),
+      };
+    },
+    { facilityId },
+  );
+}

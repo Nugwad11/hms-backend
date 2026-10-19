@@ -198,3 +198,250 @@ export function searchCandidates(
     },
   });
 }
+
+export function updatePatientRow(
+  tx: Tx,
+  facilityId: string,
+  emrId: string,
+  data: Prisma.PatientUpdateInput,
+  now: Date,
+): Promise<PatientRow | null> {
+  return tx.patient.update({
+    where: { facilityId_emrId: { facilityId, emrId } },
+    data,
+    ...allergensInclude(now),
+  });
+}
+
+export function deletePatientRow(
+  tx: Tx,
+  facilityId: string,
+  emrId: string,
+  now: Date,
+): Promise<PatientRow | null> {
+  return tx.patient.update({
+    where: { facilityId_emrId: { facilityId, emrId } },
+    data: { deletedAt: now },
+    ...allergensInclude(now),
+  });
+}
+
+export interface VitalReadingRowResult {
+  id: string;
+  temperature: number | null;
+  pulse: number | null;
+  systolicBp: number | null;
+  diastolicBp: number | null;
+  respiratoryRate: number | null;
+  spo2: number | null;
+  avpu: string | null;
+  weightKg: number | null;
+  heightCm: number | null;
+  painScore: number | null;
+  recordedAt: Date;
+  recordedByName: string | null;
+}
+
+export async function createVitalReadingRow(
+  tx: Tx,
+  facilityId: string,
+  patientId: string,
+  data: {
+    temperature?: number | null | undefined;
+    pulse?: number | null | undefined;
+    systolicBp?: number | null | undefined;
+    diastolicBp?: number | null | undefined;
+    respiratoryRate?: number | null | undefined;
+    spo2?: number | null | undefined;
+    avpu?: string | null | undefined;
+    weightKg?: number | null | undefined;
+    heightCm?: number | null | undefined;
+    painScore?: number | null | undefined;
+    notes?: string | null | undefined;
+  },
+  actor: { userId?: string | null | undefined; displayName?: string | null | undefined },
+  now: Date,
+): Promise<VitalReadingRowResult> {
+  const id = newId();
+  const notesParts: string[] = [];
+  if (data.weightKg != null) notesParts.push(`Weight: ${data.weightKg}kg`);
+  if (data.heightCm != null) notesParts.push(`Height: ${data.heightCm}cm`);
+  if (data.notes) notesParts.push(data.notes);
+  const combinedNotes = notesParts.length > 0 ? notesParts.join(" | ") : null;
+
+  const row = await tx.vitalReading.create({
+    data: {
+      id,
+      facilityId,
+      patientId,
+      temperature: data.temperature ?? 36.5,
+      pulse: data.pulse ?? 72,
+      systolic: data.systolicBp ?? 120,
+      diastolic: data.diastolicBp ?? 80,
+      respiratoryRate: data.respiratoryRate ?? 16,
+      oxygenSaturation: data.spo2 ?? 98,
+      avpu:
+        data.avpu === "Alert"
+          ? "A"
+          : data.avpu === "Voice"
+            ? "V"
+            : data.avpu === "Pain"
+              ? "P"
+              : data.avpu === "Unresponsive"
+                ? "U"
+                : (data.avpu ?? "A"),
+      painScore: data.painScore ?? null,
+      notes: combinedNotes,
+      recordedById: actor.userId ?? null,
+      recordedByName: actor.displayName ?? null,
+      recordedAt: now,
+    },
+  });
+  return {
+    id: row.id,
+    temperature: data.temperature ?? row.temperature,
+    pulse: data.pulse ?? row.pulse,
+    systolicBp: data.systolicBp ?? row.systolic,
+    diastolicBp: data.diastolicBp ?? row.diastolic,
+    respiratoryRate: data.respiratoryRate ?? row.respiratoryRate,
+    spo2: data.spo2 ?? row.oxygenSaturation,
+    avpu: data.avpu ?? row.avpu,
+    weightKg: data.weightKg ?? null,
+    heightCm: data.heightCm ?? null,
+    painScore: row.painScore,
+    recordedAt: row.recordedAt,
+    recordedByName: row.recordedByName,
+  };
+}
+
+export async function createAllergenRow(
+  tx: Tx,
+  facilityId: string,
+  patientId: string,
+  data: {
+    category: string;
+    allergen: string;
+    reaction?: string | null | undefined;
+    severity: string;
+  },
+  now: Date,
+): Promise<AllergenRow> {
+  const id = newId();
+  return tx.allergen.create({
+    data: {
+      id,
+      facilityId,
+      patientId,
+      category: data.category,
+      allergen: data.allergen,
+      reaction: data.reaction ?? null,
+      severity: data.severity,
+      effectiveFrom: now,
+      enteredAt: now,
+    },
+  });
+}
+
+export async function recordPatientPaymentRow(
+  tx: Tx,
+  facilityId: string,
+  patient: { id: string; outstandingBalance: DecimalLike | number },
+  data: {
+    amount: number;
+    method: string;
+    reference?: string | null | undefined;
+    notes?: string | null | undefined;
+  },
+  actor: { userId?: string | null | undefined },
+  now: Date,
+): Promise<{ paymentId: string; reference: string; newBalance: number }> {
+  const id = newId();
+  const reference =
+    data.reference?.trim() ||
+    `PAY/${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, "0")}/${Math.floor(1000 + Math.random() * 9000)}`;
+
+  await tx.payment.create({
+    data: {
+      id,
+      facilityId,
+      patientId: patient.id,
+      amount: data.amount,
+      method: data.method,
+      reference,
+      receivedById: actor.userId ?? null,
+      receivedAt: now,
+      createdAt: now,
+    },
+  });
+
+  const currentOutstanding =
+    typeof patient.outstandingBalance === "number"
+      ? patient.outstandingBalance
+      : patient.outstandingBalance.toNumber();
+  const newBalance = Math.max(0, currentOutstanding - data.amount);
+
+  await tx.patient.update({
+    where: { id: patient.id },
+    data: {
+      outstandingBalance: newBalance,
+      totalPaid: { increment: data.amount },
+      lastVisitAt: now,
+    },
+  });
+
+  return { paymentId: id, reference, newBalance };
+}
+
+export async function createPatientReferralRow(
+  tx: Tx,
+  facilityId: string,
+  patientId: string,
+  data: {
+    type: string;
+    targetSpecialty?: string | null | undefined;
+    targetFacility?: string | null | undefined;
+    priority: string;
+    referralReason: string;
+    clinicalNotes?: string | null | undefined;
+  },
+  actor: { displayName?: string | null | undefined },
+  now: Date,
+): Promise<{ id: string; referralReason: string; createdAt: Date }> {
+  const id = newId();
+  let company = await tx.referralCompany.findFirst({
+    where: { facilityId },
+  });
+  if (!company) {
+    company = await tx.referralCompany.create({
+      data: {
+        id: newId(),
+        facilityId,
+        name: data.targetFacility?.trim() || "Hospital Referral Service",
+        contactPerson: actor.displayName ?? "Medical Staff",
+        phone: "+234 1 000 0000",
+        email: "referrals@hospital.internal",
+      },
+    });
+  }
+
+  const row = await tx.referral.create({
+    data: {
+      id,
+      facilityId,
+      companyId: company.id,
+      patientId,
+      referrerName: actor.displayName ?? "Attending Clinician",
+      phone: company.phone,
+      reason: `[${data.type} - ${data.priority}] ${data.targetSpecialty ? `Specialty: ${data.targetSpecialty}. ` : ""}${data.referralReason}${data.clinicalNotes ? ` Notes: ${data.clinicalNotes}` : ""}`,
+      responseDueAt: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000),
+      createdAt: now,
+      updatedAt: now,
+    },
+  });
+
+  return {
+    id: row.id,
+    referralReason: row.reason ?? data.referralReason,
+    createdAt: row.createdAt,
+  };
+}

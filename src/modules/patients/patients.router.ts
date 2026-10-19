@@ -25,15 +25,31 @@
  * registration desk cannot do its job on a write-only subset.
  */
 import { Router } from "express";
-import { created, ok, sendPaginated } from "../../http/response.js";
+import { created, noContent, ok, sendPaginated } from "../../http/response.js";
 import { requirePermission } from "../../http/middleware/require-permission.js";
 import { validate } from "../../http/middleware/validate.js";
-import { createPatient, getPatient, listPatients, searchPatients } from "./service.js";
 import {
+  addAllergen,
+  collectVitals,
+  createPatient,
+  createReferral,
+  deletePatient,
+  getPatient,
+  listPatients,
+  recordPatientPayment,
+  searchPatients,
+  updatePatient,
+} from "./service.js";
+import {
+  addAllergenSchema,
+  collectVitalsSchema,
   createPatientSchema,
+  createReferralSchema,
   patientParamsSchema,
+  patientPaymentSchema,
   patientSearchQuerySchema,
   patientsListQuerySchema,
+  updatePatientSchema,
 } from "./schemas.js";
 
 const router = Router();
@@ -58,14 +74,76 @@ router.post(
   },
 );
 
-// Before `/*emrId`: the wildcard would swallow the literal `/search` and reject
-// it as a malformed EMR id (see the header comment).
+// Before `/*emrId`: the wildcard would swallow literal routes and reject
+// them as a malformed EMR id (see the header comment).
 router.get(
   "/search",
   requirePermission("patients:read"),
   validate({ query: patientSearchQuerySchema }),
   async (req, res) => {
     ok(res, await searchPatients(patientSearchQuerySchema.parse(req.query)));
+  },
+);
+
+router.post(
+  "/vitals",
+  requirePermission("patients:write"),
+  validate({ body: collectVitalsSchema }),
+  async (req, res) => {
+    const data = collectVitalsSchema.parse(req.body);
+    created(res, await collectVitals(data));
+  },
+);
+
+router.post(
+  "/allergens",
+  requirePermission("patients:write"),
+  validate({ body: addAllergenSchema }),
+  async (req, res) => {
+    const data = addAllergenSchema.parse(req.body);
+    created(res, await addAllergen(data));
+  },
+);
+
+router.post(
+  "/payments",
+  requirePermission("patients:write"),
+  validate({ body: patientPaymentSchema }),
+  async (req, res) => {
+    const data = patientPaymentSchema.parse(req.body);
+    created(res, await recordPatientPayment(data));
+  },
+);
+
+router.post(
+  "/referrals",
+  requirePermission("patients:write"),
+  validate({ body: createReferralSchema }),
+  async (req, res) => {
+    const data = createReferralSchema.parse(req.body);
+    created(res, await createReferral(data));
+  },
+);
+
+router.patch(
+  "/*emrId",
+  requirePermission("patients:write"),
+  validate({ params: patientParamsSchema, body: updatePatientSchema }),
+  async (req, res) => {
+    const { emrId } = patientParamsSchema.parse(req.params);
+    const data = updatePatientSchema.parse(req.body);
+    ok(res, await updatePatient(emrId, data));
+  },
+);
+
+router.delete(
+  "/*emrId",
+  requirePermission("patients:write"),
+  validate({ params: patientParamsSchema }),
+  async (req, res) => {
+    const { emrId } = patientParamsSchema.parse(req.params);
+    await deletePatient(emrId);
+    noContent(res);
   },
 );
 

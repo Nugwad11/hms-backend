@@ -130,6 +130,101 @@ export const createPatientSchema = z
 
 export type CreatePatientInput = z.infer<typeof createPatientSchema>;
 
+export const updatePatientSchema = z
+  .object({
+    firstName: z.string().trim().min(1).max(100).optional(),
+    lastName: z.string().trim().min(1).max(100).optional(),
+    middleName: z.string().trim().max(100).nullable().optional(),
+    dateOfBirth: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, "dateOfBirth must be YYYY-MM-DD")
+      .optional(),
+    sex: z.enum(["Male", "Female"]).optional(),
+    phone: z.string().trim().nullable().optional(),
+    email: z.string().trim().email().nullable().optional().or(z.literal("")),
+    bloodGroup: z.string().trim().nullable().optional(),
+    address: z.string().trim().max(255).nullable().optional(),
+    city: z.string().trim().max(100).nullable().optional(),
+    state: z.string().trim().max(100).nullable().optional(),
+    country: z.string().trim().max(2).optional(),
+    maritalStatus: z
+      .enum(["Single", "Married", "Divorced", "Widowed", "Separated", "Other"])
+      .nullable()
+      .optional(),
+    occupation: z.string().trim().max(100).nullable().optional(),
+    nationality: z.string().trim().max(100).nullable().optional(),
+    religion: z.string().trim().max(100).nullable().optional(),
+    billingProfile: z.enum(["Private", "Insurance"]).optional(),
+    insurer: z.string().trim().nullable().optional(),
+    policyNumber: z.string().trim().nullable().optional(),
+    creditLimit: z.coerce.number().min(0).optional(),
+    notes: z.string().trim().max(2000).nullable().optional(),
+  })
+  .strict()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "supply at least one field to update",
+  });
+
+export type UpdatePatientInput = z.infer<typeof updatePatientSchema>;
+
+export const collectVitalsSchema = z
+  .object({
+    emrId: patientEmrIdSchema,
+    temperature: z.coerce.number().min(30).max(45).nullable().optional(),
+    pulse: z.coerce.number().int().min(20).max(300).nullable().optional(),
+    systolicBp: z.coerce.number().int().min(40).max(300).nullable().optional(),
+    diastolicBp: z.coerce.number().int().min(20).max(200).nullable().optional(),
+    respiratoryRate: z.coerce.number().int().min(4).max(80).nullable().optional(),
+    spo2: z.coerce.number().int().min(50).max(100).nullable().optional(),
+    avpu: z.enum(["Alert", "Voice", "Pain", "Unresponsive"]).nullable().optional(),
+    weightKg: z.coerce.number().min(0.5).max(500).nullable().optional(),
+    heightCm: z.coerce.number().min(20).max(300).nullable().optional(),
+    painScore: z.coerce.number().int().min(0).max(10).nullable().optional(),
+    notes: z.string().trim().max(1000).nullable().optional(),
+  })
+  .strict();
+
+export type CollectVitalsInput = z.infer<typeof collectVitalsSchema>;
+
+export const addAllergenSchema = z
+  .object({
+    emrId: patientEmrIdSchema,
+    category: z.enum(["Drug", "Food", "Environmental", "Other"]),
+    allergen: z.string().trim().min(1).max(120),
+    reaction: z.string().trim().max(255).nullable().optional(),
+    severity: z.enum(["Mild", "Moderate", "Severe"]),
+  })
+  .strict();
+
+export type AddAllergenInput = z.infer<typeof addAllergenSchema>;
+
+export const patientPaymentSchema = z
+  .object({
+    emrId: patientEmrIdSchema,
+    amount: z.coerce.number().positive().max(1_000_000_000),
+    method: z.string().trim().min(1).max(40),
+    reference: z.string().trim().max(80).nullable().optional(),
+    notes: z.string().trim().max(500).nullable().optional(),
+  })
+  .strict();
+
+export type PatientPaymentInput = z.infer<typeof patientPaymentSchema>;
+
+export const createReferralSchema = z
+  .object({
+    emrId: patientEmrIdSchema,
+    type: z.enum(["Internal", "External"]),
+    targetSpecialty: z.string().trim().max(120).nullable().optional(),
+    targetFacility: z.string().trim().max(200).nullable().optional(),
+    priority: z.enum(["Routine", "Urgent", "Emergency"]).default("Routine"),
+    referralReason: z.string().trim().min(1).max(1000),
+    clinicalNotes: z.string().trim().max(2000).nullable().optional(),
+  })
+  .strict();
+
+export type CreateReferralInput = z.infer<typeof createReferralSchema>;
+
+
 /* ------------------------------------------------------------- wire shapes */
 
 export type AllergenCategory = "Drug" | "Food" | "Environmental" | "Other";
