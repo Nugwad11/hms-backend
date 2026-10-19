@@ -22,9 +22,9 @@ import { Router } from "express";
 import { PERMISSIONS } from "../../config/constants.js";
 import { requirePermission } from "../../http/middleware/require-permission.js";
 import { validate } from "../../http/middleware/validate.js";
-import { ok } from "../../http/response.js";
-import { listImagingRequests } from "./service.js";
-import { imagingRequestsQuerySchema } from "./schemas.js";
+import { created, ok } from "../../http/response.js";
+import { createImagingRequest, listImagingRequests } from "./service.js";
+import { createImagingRequestSchema, imagingRequestsQuerySchema } from "./schemas.js";
 
 /** `GET /api/v1/imaging-requests` — optional `?patient=` (EMR id or patient UUID). */
 export function imagingRouter(): Router {
@@ -35,6 +35,15 @@ export function imagingRouter(): Router {
     validate({ query: imagingRequestsQuerySchema }),
     async (req, res) => {
       ok(res, await listImagingRequests(imagingRequestsQuerySchema.parse(req.query)));
+    },
+  );
+  router.post(
+    "/",
+    requirePermission(PERMISSIONS.IMAGING_WRITE),
+    validate({ body: createImagingRequestSchema }),
+    async (req, res) => {
+      const request = await createImagingRequest(createImagingRequestSchema.parse(req.body));
+      created(res, request, `${req.baseUrl}/${request.id}`);
     },
   );
   return router;

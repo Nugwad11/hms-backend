@@ -31,9 +31,9 @@ import { Router } from "express";
 import { PERMISSIONS } from "../../config/constants.js";
 import { requirePermission } from "../../http/middleware/require-permission.js";
 import { validate } from "../../http/middleware/validate.js";
-import { ok } from "../../http/response.js";
-import { listDrugs, listPrescriptions } from "./service.js";
-import { prescriptionsQuerySchema } from "./schemas.js";
+import { created, ok } from "../../http/response.js";
+import { createPrescription, listDrugs, listPrescriptions } from "./service.js";
+import { createPrescriptionSchema, prescriptionsQuerySchema } from "./schemas.js";
 
 /** `GET /api/v1/prescriptions` — optional `?patient=` (EMR id or patient UUID). */
 export function prescriptionsRouter(): Router {
@@ -44,6 +44,15 @@ export function prescriptionsRouter(): Router {
     validate({ query: prescriptionsQuerySchema }),
     async (req, res) => {
       ok(res, await listPrescriptions(prescriptionsQuerySchema.parse(req.query)));
+    },
+  );
+  router.post(
+    "/",
+    requirePermission(PERMISSIONS.PHARMACY_WRITE),
+    validate({ body: createPrescriptionSchema }),
+    async (req, res) => {
+      const prescription = await createPrescription(createPrescriptionSchema.parse(req.body));
+      created(res, prescription, `${req.baseUrl}/${prescription.id}`);
     },
   );
   return router;

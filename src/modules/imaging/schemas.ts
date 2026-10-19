@@ -74,3 +74,12 @@ export interface ImagingRequestWire {
   approvedAt?: string;
   rejectedReason?: string;
 }
+
+export const createImagingRequestSchema = z.object({
+  patient: z.union([patientEmrIdSchema, z.uuid()]),
+  investigation: z.string().trim().min(1).max(200),
+  businessUnit: z.string().trim().default("Radiology Department"),
+  orderedVia: z.enum(["Imaging module", "Chart/SOAP", "Patient profile"]).default("Patient profile"),
+  clinicalNotes: z.string().trim().optional(),
+});
+export type CreateImagingRequestInput = z.infer<typeof createImagingRequestSchema>;

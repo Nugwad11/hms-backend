@@ -101,6 +101,7 @@ import { medicalReportsRouter } from "../modules/medical-reports/medical-reports
 import { referralsRouter } from "../modules/referrals/referrals.module.js";
 import { alertsRouter, dashboardRouter } from "../modules/dashboard/dashboard.module.js";
 import { adminRouter, invitationsRouter } from "../modules/admin/admin.module.js";
+import { attachmentsRouter } from "../modules/attachments/attachments.module.js";
 import { metaRouter } from "./routes/meta.js";
 
 /**
@@ -250,6 +251,7 @@ export function rootRouter(): Router {
   // permissions. Route-level guards split along `admin:manage_users` and
   // `admin:manage_roles`; the group has already applied `authenticate`.
   mount(authenticated, "/admin", adminRouter());
+  mount(authenticated, "/attachments", attachmentsRouter());
 
   router.use(authenticated);
 

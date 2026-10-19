@@ -193,3 +193,27 @@ export function findBeds(tx: Tx, facilityId: string): Promise<BedRow[]> {
     select: { status: true },
   });
 }
+
+export function findPatientByEmrOrId(
+  tx: Tx,
+  facilityId: string,
+  patient: string,
+): Promise<{ id: string; emrId: string; firstName: string; lastName: string } | null> {
+  const isEmr = /^EMR\/\d{2}\/\d{2}\/\d{4}$/.test(patient);
+  return tx.patient.findFirst({
+    where: isEmr
+      ? { facilityId, emrId: patient, deletedAt: null }
+      : { facilityId, id: patient, deletedAt: null },
+    select: { id: true, emrId: true, firstName: true, lastName: true },
+  });
+}
+
+export function createMedicalHistoryRow(
+  tx: Tx,
+  data: Prisma.MedicalHistoryEntryUncheckedCreateInput,
+): Promise<MedicalHistoryRow> {
+  return tx.medicalHistoryEntry.create({
+    data,
+    include: { patient: { select: { emrId: true } } },
+  });
+}

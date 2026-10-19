@@ -104,3 +104,14 @@ export interface LabRequestWire {
   approvedAt?: string;
   rejectedReason?: string;
 }
+
+export const createLabRequestSchema = z.object({
+  patient: z.union([patientEmrIdSchema, z.uuid()]),
+  testName: z.string().trim().min(1).max(200),
+  panel: z.string().trim().optional(),
+  priority: z.enum(["Routine", "Urgent", "STAT"]).default("Routine"),
+  businessUnit: z.string().trim().default("Central Laboratory"),
+  orderedVia: z.enum(["Laboratory module", "Chart/SOAP", "Patient profile"]).default("Patient profile"),
+  clinicalNotes: z.string().trim().optional(),
+});
+export type CreateLabRequestInput = z.infer<typeof createLabRequestSchema>;

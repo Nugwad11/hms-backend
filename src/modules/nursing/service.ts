@@ -37,12 +37,20 @@
  * open-rank, so the repository's `startsAt DESC` survives inside each rank.
  */
 import { requireFacilityId } from "../../platform/db/request-context.js";
-import { withReadTransaction } from "../../platform/db/transaction.js";
+import { withReadTransaction, withTenantTransaction } from "../../platform/db/transaction.js";
+import { newId } from "../../shared/ids.js";
+import { NotFoundError } from "../../platform/errors/index.js";
+import { writeAudit } from "../../platform/audit/writer.js";
+import { currentContext } from "../../http/middleware/request-context.js";
 import { ewsFrom } from "./domain/ews.js";
 import {
+  createClinicalTaskRow,
+  createMarEntryRow,
+  createSpecialEventRow,
   findClinicalTasks,
   findFluidEntries,
   findMarEntries,
+  findPatientByEmrOrId,
   findSpecialEvents,
   findVitalReadings,
   type ClinicalTaskRow,
@@ -53,6 +61,9 @@ import {
 } from "./repository.js";
 import type {
   ClinicalTaskWire,
+  CreateClinicalTaskInput,
+  CreateMarEntryInput,
+  CreateSpecialEventInput,
   FluidEntryWire,
   MarEntryWire,
   NursingListQuery,
@@ -254,6 +265,116 @@ export function listSpecialEvents(query: NursingListQuery): Promise<SpecialEvent
     async (tx) => {
       const rows = await findSpecialEvents(tx, { facilityId, ...patientScope(query.patient) });
       return rows.map(toSpecialEventWire);
+    },
+    { facilityId },
+  );
+}
+
+export function createClinicalTask(input: CreateClinicalTaskInput): Promise<ClinicalTaskWire> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const patient = await findPatientByEmrOrId(tx, facilityId, input.patient);
+      if (!patient) throw new NotFoundError("Patient", input.patient);
+      const now = new Date();
+      const row = await createClinicalTaskRow(tx, {
+        id: newId(),
+        facilityId,
+        patientId: patient.id,
+        category: input.category,
+        taskCount: input.taskCount,
+        interval: input.interval,
+        intervalMinutes: input.intervalMinutes,
+        startsAt: input.startsAt ?? now,
+        status: input.status,
+      });
+
+      await writeAudit(tx, {
+        action: "nursing.task_scheduled",
+        entityType: "clinical_task",
+        entityId: row.id,
+        businessId: patient.emrId,
+        after: { ...input },
+      });
+
+      return toClinicalTaskWire(row);
+    },
+    { facilityId },
+  );
+}
+
+export function createSpecialEvent(input: CreateSpecialEventInput): Promise<SpecialEventWire> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      let patientId: string | undefined;
+      let patientEmrId: string | undefined;
+      if (input.patient) {
+        const patient = await findPatientByEmrOrId(tx, facilityId, input.patient);
+        if (!patient) throw new NotFoundError("Patient", input.patient);
+        patientId = patient.id;
+        patientEmrId = patient.emrId;
+      }
+      const ctx = currentContext();
+      const authorName = ctx?.actor?.displayName ?? "Staff";
+      const now = new Date();
+      const row = await createSpecialEventRow(tx, {
+        id: newId(),
+        facilityId,
+        patientId: patientId ?? null,
+        title: input.title,
+        details: input.details,
+        at: input.at ?? now,
+        recordedById: ctx?.actor?.userId ?? null,
+        recordedByName: authorName,
+      });
+
+      await writeAudit(tx, {
+        action: "nursing.special_event_recorded",
+        entityType: "special_event",
+        entityId: row.id,
+        businessId: patientEmrId ?? "facility",
+        after: { ...input },
+      });
+
+      return toSpecialEventWire(row);
+    },
+    { facilityId },
+  );
+}
+
+export function createMarEntry(input: CreateMarEntryInput): Promise<MarEntryWire> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const patient = await findPatientByEmrOrId(tx, facilityId, input.patient);
+      if (!patient) throw new NotFoundError("Patient", input.patient);
+      const now = new Date();
+      const row = await createMarEntryRow(tx, {
+        id: newId(),
+        facilityId,
+        patientId: patient.id,
+        drug: input.drug,
+        strength: input.strength ?? null,
+        frequency: input.frequency,
+        route: input.route,
+        dueAt: input.dueAt ?? now,
+        status: input.status,
+        doseGiven: input.doseGiven ?? null,
+        comment: input.comment ?? null,
+        prn: input.prn,
+        timesGiven: input.timesGiven,
+      });
+
+      await writeAudit(tx, {
+        action: "nursing.mar_administered",
+        entityType: "mar_entry",
+        entityId: row.id,
+        businessId: patient.emrId,
+        after: { ...input },
+      });
+
+      return toMarEntryWire(row);
     },
     { facilityId },
   );

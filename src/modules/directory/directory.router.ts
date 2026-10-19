@@ -26,9 +26,10 @@ import { Router } from "express";
 import { PERMISSIONS } from "../../config/constants.js";
 import { requirePermission } from "../../http/middleware/require-permission.js";
 import { validate } from "../../http/middleware/validate.js";
-import { ok } from "../../http/response.js";
+import { created, ok } from "../../http/response.js";
 import {
   bedOccupancy,
+  createMedicalHistory,
   listDepartments,
   listClinics,
   listDrugBatches,
@@ -36,7 +37,7 @@ import {
   listReferralCompanies,
   listResources,
 } from "./service.js";
-import { medicalHistoryQuerySchema } from "./schemas.js";
+import { createMedicalHistorySchema, medicalHistoryQuerySchema } from "./schemas.js";
 
 export function clinicsRouter(): Router {
   const router = Router();
@@ -70,6 +71,15 @@ export function medicalHistoryRouter(): Router {
     validate({ query: medicalHistoryQuerySchema }),
     async (req, res) => {
       ok(res, await listMedicalHistory(medicalHistoryQuerySchema.parse(req.query)));
+    },
+  );
+  router.post(
+    "/",
+    requirePermission(PERMISSIONS.PATIENTS_WRITE),
+    validate({ body: createMedicalHistorySchema }),
+    async (req, res) => {
+      const entry = await createMedicalHistory(createMedicalHistorySchema.parse(req.body));
+      created(res, entry, `${req.baseUrl}/${entry.id}`);
     },
   );
   return router;

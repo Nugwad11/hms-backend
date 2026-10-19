@@ -22,9 +22,9 @@ import { Router } from "express";
 import { PERMISSIONS } from "../../config/constants.js";
 import { requirePermission } from "../../http/middleware/require-permission.js";
 import { validate } from "../../http/middleware/validate.js";
-import { ok } from "../../http/response.js";
-import { listLabRequests } from "./service.js";
-import { labRequestsQuerySchema } from "./schemas.js";
+import { created, ok } from "../../http/response.js";
+import { createLabRequest, listLabRequests } from "./service.js";
+import { createLabRequestSchema, labRequestsQuerySchema } from "./schemas.js";
 
 /** `GET /api/v1/lab-requests` — optional `?patient=` (EMR id or patient UUID). */
 export function laboratoryRouter(): Router {
@@ -35,6 +35,15 @@ export function laboratoryRouter(): Router {
     validate({ query: labRequestsQuerySchema }),
     async (req, res) => {
       ok(res, await listLabRequests(labRequestsQuerySchema.parse(req.query)));
+    },
+  );
+  router.post(
+    "/",
+    requirePermission(PERMISSIONS.LAB_WRITE),
+    validate({ body: createLabRequestSchema }),
+    async (req, res) => {
+      const request = await createLabRequest(createLabRequestSchema.parse(req.body));
+      created(res, request, `${req.baseUrl}/${request.id}`);
     },
   );
   return router;

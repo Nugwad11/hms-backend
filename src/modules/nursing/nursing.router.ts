@@ -24,15 +24,23 @@ import { Router } from "express";
 import { PERMISSIONS } from "../../config/constants.js";
 import { requirePermission } from "../../http/middleware/require-permission.js";
 import { validate } from "../../http/middleware/validate.js";
-import { ok } from "../../http/response.js";
+import { created, ok } from "../../http/response.js";
 import {
+  createClinicalTask,
+  createMarEntry,
+  createSpecialEvent,
   listClinicalTasks,
   listFluidEntries,
   listMarEntries,
   listSpecialEvents,
   listVitalReadings,
 } from "./service.js";
-import { nursingListQuerySchema } from "./schemas.js";
+import {
+  createClinicalTaskSchema,
+  createMarEntrySchema,
+  createSpecialEventSchema,
+  nursingListQuerySchema,
+} from "./schemas.js";
 
 /** `GET /api/v1/vital-readings` — optional `?patient=` (EMR id or patient UUID). */
 export function vitalReadingsRouter(): Router {
@@ -59,6 +67,15 @@ export function clinicalTasksRouter(): Router {
       ok(res, await listClinicalTasks(nursingListQuerySchema.parse(req.query)));
     },
   );
+  router.post(
+    "/",
+    requirePermission(PERMISSIONS.NURSING_WRITE),
+    validate({ body: createClinicalTaskSchema }),
+    async (req, res) => {
+      const task = await createClinicalTask(createClinicalTaskSchema.parse(req.body));
+      created(res, task, `${req.baseUrl}/${task.id}`);
+    },
+  );
   return router;
 }
 
@@ -71,6 +88,15 @@ export function marRouter(): Router {
     validate({ query: nursingListQuerySchema }),
     async (req, res) => {
       ok(res, await listMarEntries(nursingListQuerySchema.parse(req.query)));
+    },
+  );
+  router.post(
+    "/",
+    requirePermission(PERMISSIONS.NURSING_WRITE),
+    validate({ body: createMarEntrySchema }),
+    async (req, res) => {
+      const entry = await createMarEntry(createMarEntrySchema.parse(req.body));
+      created(res, entry, `${req.baseUrl}/${entry.id}`);
     },
   );
   return router;
@@ -99,6 +125,15 @@ export function specialEventsRouter(): Router {
     validate({ query: nursingListQuerySchema }),
     async (req, res) => {
       ok(res, await listSpecialEvents(nursingListQuerySchema.parse(req.query)));
+    },
+  );
+  router.post(
+    "/",
+    requirePermission(PERMISSIONS.NURSING_WRITE),
+    validate({ body: createSpecialEventSchema }),
+    async (req, res) => {
+      const event = await createSpecialEvent(createSpecialEventSchema.parse(req.body));
+      created(res, event, `${req.baseUrl}/${event.id}`);
     },
   );
   return router;

@@ -45,3 +45,11 @@ export interface PhysiotherapySessionWire {
   /** Omitted when the session carries no note — `?:` means absent, not null. */
   notes?: string;
 }
+
+export const createPhysiotherapySessionSchema = z.object({
+  patient: z.union([patientEmrIdSchema, z.uuid()]),
+  bookedAt: z.coerce.date().optional(),
+  sessionsAvailable: z.coerce.number().int().min(1).default(5),
+  notes: z.string().trim().optional(),
+});
+export type CreatePhysiotherapySessionInput = z.infer<typeof createPhysiotherapySessionSchema>;

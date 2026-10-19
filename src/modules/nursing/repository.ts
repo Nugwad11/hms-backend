@@ -172,3 +172,47 @@ export function findSpecialEvents(tx: Tx, where: Prisma.SpecialEventWhereInput):
     include: specialEventInclude,
   });
 }
+
+export function findPatientByEmrOrId(
+  tx: Tx,
+  facilityId: string,
+  patient: string,
+): Promise<{ id: string; emrId: string; firstName: string; lastName: string } | null> {
+  const isEmr = /^EMR\/\d{2}\/\d{2}\/\d{4}$/.test(patient);
+  return tx.patient.findFirst({
+    where: isEmr
+      ? { facilityId, emrId: patient, deletedAt: null }
+      : { facilityId, id: patient, deletedAt: null },
+    select: { id: true, emrId: true, firstName: true, lastName: true },
+  });
+}
+
+export function createClinicalTaskRow(
+  tx: Tx,
+  data: Prisma.ClinicalTaskUncheckedCreateInput,
+): Promise<ClinicalTaskRow> {
+  return tx.clinicalTask.create({
+    data,
+    include: clinicalTaskInclude,
+  });
+}
+
+export function createSpecialEventRow(
+  tx: Tx,
+  data: Prisma.SpecialEventUncheckedCreateInput,
+): Promise<SpecialEventRow> {
+  return tx.specialEvent.create({
+    data,
+    include: specialEventInclude,
+  });
+}
+
+export function createMarEntryRow(
+  tx: Tx,
+  data: Prisma.MarEntryUncheckedCreateInput,
+): Promise<MarEntryRow> {
+  return tx.marEntry.create({
+    data,
+    include: marEntryInclude,
+  });
+}

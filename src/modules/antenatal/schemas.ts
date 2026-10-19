@@ -70,3 +70,21 @@ export interface AntenatalEnrollmentWire {
   miscarriages?: number;
   packagePlan?: string;
 }
+
+export const createAntenatalEnrollmentSchema = z.object({
+  patient: z.union([patientEmrIdSchema, z.uuid()]),
+  reason: z.enum(["Routine", "Complication"]).default("Routine"),
+  complicationNote: z.string().trim().optional(),
+  obstetrician: z.string().trim().min(1).default("Dr. Consultant"),
+  lmp: z.string().trim().optional(),
+  lmpSource: z.enum(["Patient", "Scan", "Unknown"]).default("Patient"),
+  edd: z.string().trim().optional(),
+  fatherName: z.string().trim().default("Not specified"),
+  fatherPhone: z.string().trim().default("—"),
+  fatherBloodGroup: z.string().trim().optional(),
+  gravida: z.coerce.number().int().min(0).optional(),
+  para: z.coerce.number().int().min(0).optional(),
+  miscarriages: z.coerce.number().int().min(0).optional(),
+  packagePlan: z.string().trim().optional(),
+});
+export type CreateAntenatalEnrollmentInput = z.infer<typeof createAntenatalEnrollmentSchema>;

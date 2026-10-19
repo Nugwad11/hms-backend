@@ -21,9 +21,9 @@ import { Router } from "express";
 import { PERMISSIONS } from "../../config/constants.js";
 import { requirePermission } from "../../http/middleware/require-permission.js";
 import { validate } from "../../http/middleware/validate.js";
-import { ok } from "../../http/response.js";
-import { listPhysiotherapySessions } from "./service.js";
-import { physiotherapyQuerySchema } from "./schemas.js";
+import { created, ok } from "../../http/response.js";
+import { createPhysiotherapySession, listPhysiotherapySessions } from "./service.js";
+import { createPhysiotherapySessionSchema, physiotherapyQuerySchema } from "./schemas.js";
 
 /** `GET /api/v1/physiotherapy` — optional `?patient=` (EMR id or patient UUID). */
 export function physiotherapyRouter(): Router {
@@ -34,6 +34,15 @@ export function physiotherapyRouter(): Router {
     validate({ query: physiotherapyQuerySchema }),
     async (req, res) => {
       ok(res, await listPhysiotherapySessions(physiotherapyQuerySchema.parse(req.query)));
+    },
+  );
+  router.post(
+    "/",
+    requirePermission(PERMISSIONS.PHYSIOTHERAPY_WRITE),
+    validate({ body: createPhysiotherapySessionSchema }),
+    async (req, res) => {
+      const session = await createPhysiotherapySession(createPhysiotherapySessionSchema.parse(req.body));
+      created(res, session, `${req.baseUrl}/${session.id}`);
     },
   );
   return router;

@@ -136,3 +136,23 @@ export interface DrugWire {
   requiresColdChain: boolean;
   controlled: boolean;
 }
+
+export const prescriptionLineInputSchema = z.object({
+  generic: z.string().trim().min(1).max(200),
+  brand: z.string().trim().min(1).max(200).default("Generic"),
+  strength: z.string().trim().min(1).default("500mg"),
+  frequency: z.string().trim().min(1).default("TDS"),
+  dose: z.string().trim().optional(),
+  durationDays: z.coerce.number().int().min(1).default(5),
+  refillable: z.boolean().default(false),
+  note: z.string().trim().optional(),
+});
+
+export const createPrescriptionSchema = z.object({
+  patient: z.union([patientEmrIdSchema, z.uuid()]),
+  businessUnit: z.string().trim().default("Main Pharmacy"),
+  writtenVia: z.enum(["Encounter Chart/SOAP", "Patient regimen tab", "Pharmacy module"]).default("Patient regimen tab"),
+  lines: z.array(prescriptionLineInputSchema).min(1),
+  allergyAlert: z.string().trim().optional(),
+});
+export type CreatePrescriptionInput = z.infer<typeof createPrescriptionSchema>;

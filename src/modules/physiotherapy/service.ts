@@ -18,9 +18,22 @@
  * absent.
  */
 import { requireFacilityId } from "../../platform/db/request-context.js";
-import { withReadTransaction } from "../../platform/db/transaction.js";
-import { findPhysiotherapySessions, type PhysiotherapySessionRow } from "./repository.js";
-import type { PhysiotherapyQuery, PhysiotherapySessionWire } from "./schemas.js";
+import { nextBusinessId, withReadTransaction, withTenantTransaction } from "../../platform/db/transaction.js";
+import { formatBusinessId, newId } from "../../shared/ids.js";
+import { ID_SERIES } from "../../config/constants.js";
+import { NotFoundError } from "../../platform/errors/index.js";
+import { writeAudit } from "../../platform/audit/writer.js";
+import {
+  createPhysiotherapySessionRow,
+  findPatientByEmrOrId,
+  findPhysiotherapySessions,
+  type PhysiotherapySessionRow,
+} from "./repository.js";
+import type {
+  CreatePhysiotherapySessionInput,
+  PhysiotherapyQuery,
+  PhysiotherapySessionWire,
+} from "./schemas.js";
 
 /** Patient EMR ids are `EMR/YY/MM/NNNN` — matches `patientEmrIdSchema`. */
 const PATIENT_EMR_ID = /^EMR\/\d{2}\/\d{2}\/\d{4}$/;
@@ -68,3 +81,40 @@ export function listPhysiotherapySessions(
     { facilityId },
   );
 }
+
+export function createPhysiotherapySession(
+  input: CreatePhysiotherapySessionInput,
+): Promise<PhysiotherapySessionWire> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const patient = await findPatientByEmrOrId(tx, facilityId, input.patient);
+      if (!patient) throw new NotFoundError("Patient", input.patient);
+      const now = new Date();
+      const seq = await nextBusinessId(tx, ID_SERIES.PHYSIOTHERAPY.key, ID_SERIES.PHYSIOTHERAPY.period, now);
+      const physiotherapyId = formatBusinessId(ID_SERIES.PHYSIOTHERAPY, now, seq);
+
+      const row = await createPhysiotherapySessionRow(tx, {
+        id: newId(),
+        facilityId,
+        physiotherapyId,
+        patientId: patient.id,
+        bookedAt: input.bookedAt ?? now,
+        sessionsAvailable: input.sessionsAvailable,
+        sessionsUsed: 0,
+        notes: input.notes ?? null,
+      });
+
+      await writeAudit(tx, {
+        action: "physiotherapy.session_booked",
+        entityType: "physiotherapy_session",
+        entityId: row.id,
+        businessId: physiotherapyId,
+        after: { ...input },
+      });
+
+      return toPhysiotherapyWire(row);
+    },
+    { facilityId },
+  );
+}

@@ -28,9 +28,23 @@
  * `lib/types.ts` means absent.
  */
 import { requireFacilityId } from "../../platform/db/request-context.js";
-import { withReadTransaction } from "../../platform/db/transaction.js";
-import { findImagingRequests, type ImagingRequestRow } from "./repository.js";
-import type { ImagingRequestWire, ImagingRequestsQuery } from "./schemas.js";
+import { nextBusinessId, withReadTransaction, withTenantTransaction } from "../../platform/db/transaction.js";
+import { formatBusinessId, newId } from "../../shared/ids.js";
+import { ID_SERIES } from "../../config/constants.js";
+import { NotFoundError } from "../../platform/errors/index.js";
+import { writeAudit } from "../../platform/audit/writer.js";
+import { currentContext } from "../../http/middleware/request-context.js";
+import {
+  createImagingRequestRow,
+  findImagingRequests,
+  findPatientByEmrOrId,
+  type ImagingRequestRow,
+} from "./repository.js";
+import type {
+  CreateImagingRequestInput,
+  ImagingRequestWire,
+  ImagingRequestsQuery,
+} from "./schemas.js";
 
 /** Patient EMR ids are `EMR/YY/MM/NNNN` — matches `patientEmrIdSchema`. */
 const PATIENT_EMR_ID = /^EMR\/\d{2}\/\d{2}\/\d{4}$/;
@@ -82,6 +96,45 @@ export function listImagingRequests(query: ImagingRequestsQuery): Promise<Imagin
         ...patientScope(query.patient),
       });
       return rows.map(toImagingRequestWire);
+    },
+    { facilityId },
+  );
+}
+
+export function createImagingRequest(input: CreateImagingRequestInput): Promise<ImagingRequestWire> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const patient = await findPatientByEmrOrId(tx, facilityId, input.patient);
+      if (!patient) throw new NotFoundError("Patient", input.patient);
+      const ctx = currentContext();
+      const now = new Date();
+      const seq = await nextBusinessId(tx, ID_SERIES.IMAGING_REQUEST.key, ID_SERIES.IMAGING_REQUEST.period, now);
+      const imagingRequestId = formatBusinessId(ID_SERIES.IMAGING_REQUEST, now, seq);
+
+      const row = await createImagingRequestRow(tx, {
+        id: newId(),
+        facilityId,
+        imagingRequestId,
+        patientId: patient.id,
+        investigation: input.investigation,
+        businessUnit: input.businessUnit,
+        orderedVia: input.orderedVia,
+        clinicalNotes: input.clinicalNotes ?? null,
+        state: "Open request",
+        requestedAt: now,
+        requestedById: ctx?.actor?.userId ?? null,
+      });
+
+      await writeAudit(tx, {
+        action: "imaging.request_created",
+        entityType: "imaging_request",
+        entityId: row.id,
+        businessId: imagingRequestId,
+        after: { ...input },
+      });
+
+      return toImagingRequestWire(row);
     },
     { facilityId },
   );

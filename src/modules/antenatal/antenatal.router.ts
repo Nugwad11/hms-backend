@@ -20,9 +20,9 @@ import { Router } from "express";
 import { PERMISSIONS } from "../../config/constants.js";
 import { requirePermission } from "../../http/middleware/require-permission.js";
 import { validate } from "../../http/middleware/validate.js";
-import { ok } from "../../http/response.js";
-import { listAntenatalEnrollments } from "./service.js";
-import { antenatalQuerySchema } from "./schemas.js";
+import { created, ok } from "../../http/response.js";
+import { createAntenatalEnrollment, listAntenatalEnrollments } from "./service.js";
+import { createAntenatalEnrollmentSchema, antenatalQuerySchema } from "./schemas.js";
 
 /** `GET /api/v1/antenatal` — optional `?patient=` (EMR id or patient UUID). */
 export function antenatalRouter(): Router {
@@ -33,6 +33,15 @@ export function antenatalRouter(): Router {
     validate({ query: antenatalQuerySchema }),
     async (req, res) => {
       ok(res, await listAntenatalEnrollments(antenatalQuerySchema.parse(req.query)));
+    },
+  );
+  router.post(
+    "/",
+    requirePermission(PERMISSIONS.ANTENATAL_WRITE),
+    validate({ body: createAntenatalEnrollmentSchema }),
+    async (req, res) => {
+      const enrollment = await createAntenatalEnrollment(createAntenatalEnrollmentSchema.parse(req.body));
+      created(res, enrollment, `${req.baseUrl}/${encodeURIComponent(enrollment.patientEmrId)}`);
     },
   );
   return router;

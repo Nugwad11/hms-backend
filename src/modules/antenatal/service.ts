@@ -26,10 +26,22 @@
  * in `lib/types.ts` means absent.
  */
 import { requireFacilityId } from "../../platform/db/request-context.js";
-import { withReadTransaction } from "../../platform/db/transaction.js";
+import { withReadTransaction, withTenantTransaction } from "../../platform/db/transaction.js";
+import { newId } from "../../shared/ids.js";
+import { NotFoundError } from "../../platform/errors/index.js";
+import { writeAudit } from "../../platform/audit/writer.js";
 import { toDateKey } from "../../shared/datetime.js";
-import { findAntenatalEnrollments, type AntenatalEnrollmentRow } from "./repository.js";
-import type { AntenatalEnrollmentWire, AntenatalQuery } from "./schemas.js";
+import {
+  findAntenatalEnrollments,
+  findPatientByEmrOrId,
+  upsertAntenatalEnrollmentRow,
+  type AntenatalEnrollmentRow,
+} from "./repository.js";
+import type {
+  AntenatalEnrollmentWire,
+  AntenatalQuery,
+  CreateAntenatalEnrollmentInput,
+} from "./schemas.js";
 
 /** Patient EMR ids are `EMR/YY/MM/NNNN` — matches `patientEmrIdSchema`. */
 const PATIENT_EMR_ID = /^EMR\/\d{2}\/\d{2}\/\d{4}$/;
@@ -87,3 +99,58 @@ export function listAntenatalEnrollments(
     { facilityId },
   );
 }
+
+export function createAntenatalEnrollment(
+  input: CreateAntenatalEnrollmentInput,
+): Promise<AntenatalEnrollmentWire> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const patient = await findPatientByEmrOrId(tx, facilityId, input.patient);
+      if (!patient) throw new NotFoundError("Patient", input.patient);
+      const now = new Date();
+      const lmpDate = input.lmp ? new Date(`${input.lmp}T00:00:00.000Z`) : null;
+      let eddDate: Date;
+      if (input.edd) {
+        eddDate = new Date(`${input.edd}T00:00:00.000Z`);
+      } else if (lmpDate) {
+        // EDD is LMP + 280 days
+        eddDate = new Date(lmpDate.getTime() + 280 * 24 * 60 * 60 * 1000);
+      } else {
+        // Default to now + 240 days
+        eddDate = new Date(now.getTime() + 240 * 24 * 60 * 60 * 1000);
+      }
+
+      const row = await upsertAntenatalEnrollmentRow(tx, {
+        id: newId(),
+        facilityId,
+        patientId: patient.id,
+        reason: input.reason,
+        complicationNote: input.complicationNote ?? null,
+        obstetricianName: input.obstetrician,
+        lmp: lmpDate,
+        lmpSource: input.lmpSource,
+        edd: eddDate,
+        fatherName: input.fatherName,
+        fatherPhone: input.fatherPhone,
+        fatherBloodGroup: input.fatherBloodGroup ?? null,
+        gravida: input.gravida ?? null,
+        para: input.para ?? null,
+        miscarriages: input.miscarriages ?? null,
+        packagePlan: input.packagePlan ?? null,
+        bookedAt: now,
+      });
+
+      await writeAudit(tx, {
+        action: "antenatal.enrolled",
+        entityType: "antenatal_enrollment",
+        entityId: row.id,
+        businessId: patient.emrId,
+        after: { ...input },
+      });
+
+      return toAntenatalWire(row);
+    },
+    { facilityId },
+  );
+}

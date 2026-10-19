@@ -30,16 +30,29 @@
  * `lib/types.ts` means absent.
  */
 import { requireFacilityId } from "../../platform/db/request-context.js";
-import { withReadTransaction } from "../../platform/db/transaction.js";
+import { nextBusinessId, withReadTransaction, withTenantTransaction } from "../../platform/db/transaction.js";
 import type { Tx } from "../../platform/db/prisma.js";
+import { formatBusinessId, newId } from "../../shared/ids.js";
+import { ID_SERIES } from "../../config/constants.js";
+import { NotFoundError } from "../../platform/errors/index.js";
+import { writeAudit } from "../../platform/audit/writer.js";
+import { currentContext } from "../../http/middleware/request-context.js";
 import {
+  createLabRequestRow,
   findLabRequests,
+  findPatientByEmrOrId,
   findSpecimenTakers,
   type LabRequestRow,
   type LabResultRow,
   type SpecimenTakerRow,
 } from "./repository.js";
-import type { LabRequestWire, LabRequestsQuery, LabResultFlagWire, LabResultWire } from "./schemas.js";
+import type {
+  CreateLabRequestInput,
+  LabRequestWire,
+  LabRequestsQuery,
+  LabResultFlagWire,
+  LabResultWire,
+} from "./schemas.js";
 
 /** Patient EMR ids are `EMR/YY/MM/NNNN` — matches `patientEmrIdSchema`. */
 const PATIENT_EMR_ID = /^EMR\/\d{2}\/\d{2}\/\d{4}$/;
@@ -143,6 +156,46 @@ export function listLabRequests(query: LabRequestsQuery): Promise<LabRequestWire
       });
       const takers = await specimenTakerIndex(tx, rows);
       return rows.map((row) => toLabRequestWire(row, takers));
+    },
+    { facilityId },
+  );
+}
+
+export function createLabRequest(input: CreateLabRequestInput): Promise<LabRequestWire> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const patient = await findPatientByEmrOrId(tx, facilityId, input.patient);
+      if (!patient) throw new NotFoundError("Patient", input.patient);
+      const ctx = currentContext();
+      const now = new Date();
+      const seq = await nextBusinessId(tx, ID_SERIES.LAB_REQUEST.key, ID_SERIES.LAB_REQUEST.period, now);
+      const labRequestId = formatBusinessId(ID_SERIES.LAB_REQUEST, now, seq);
+
+      const row = await createLabRequestRow(tx, {
+        id: newId(),
+        facilityId,
+        labRequestId,
+        patientId: patient.id,
+        testName: input.testName,
+        panelName: input.panel ?? null,
+        businessUnit: input.businessUnit,
+        orderedVia: input.orderedVia,
+        priority: input.priority,
+        state: "Open Request",
+        requestedAt: now,
+        orderedById: ctx?.actor?.userId ?? null,
+      });
+
+      await writeAudit(tx, {
+        action: "laboratory.request_created",
+        entityType: "lab_request",
+        entityId: row.id,
+        businessId: labRequestId,
+        after: { ...input },
+      });
+
+      return toLabRequestWire(row, new Map());
     },
     { facilityId },
   );

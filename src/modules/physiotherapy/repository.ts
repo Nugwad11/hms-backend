@@ -58,3 +58,27 @@ export function findPhysiotherapySessions(
     include: physiotherapySessionInclude,
   });
 }
+
+export function findPatientByEmrOrId(
+  tx: Tx,
+  facilityId: string,
+  patient: string,
+): Promise<{ id: string; emrId: string; firstName: string; lastName: string } | null> {
+  const isEmr = /^EMR\/\d{2}\/\d{2}\/\d{4}$/.test(patient);
+  return tx.patient.findFirst({
+    where: isEmr
+      ? { facilityId, emrId: patient, deletedAt: null }
+      : { facilityId, id: patient, deletedAt: null },
+    select: { id: true, emrId: true, firstName: true, lastName: true },
+  });
+}
+
+export function createPhysiotherapySessionRow(
+  tx: Tx,
+  data: Prisma.PhysiotherapySessionUncheckedCreateInput,
+): Promise<PhysiotherapySessionRow> {
+  return tx.physiotherapySession.create({
+    data,
+    include: physiotherapySessionInclude,
+  });
+}

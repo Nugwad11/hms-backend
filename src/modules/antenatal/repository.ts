@@ -71,3 +71,29 @@ export function findAntenatalEnrollments(
     include: antenatalEnrollmentInclude,
   });
 }
+
+export function findPatientByEmrOrId(
+  tx: Tx,
+  facilityId: string,
+  patient: string,
+): Promise<{ id: string; emrId: string; firstName: string; lastName: string } | null> {
+  const isEmr = /^EMR\/\d{2}\/\d{2}\/\d{4}$/.test(patient);
+  return tx.patient.findFirst({
+    where: isEmr
+      ? { facilityId, emrId: patient, deletedAt: null }
+      : { facilityId, id: patient, deletedAt: null },
+    select: { id: true, emrId: true, firstName: true, lastName: true },
+  });
+}
+
+export function upsertAntenatalEnrollmentRow(
+  tx: Tx,
+  data: Prisma.AntenatalEnrollmentUncheckedCreateInput,
+): Promise<AntenatalEnrollmentRow> {
+  return tx.antenatalEnrollment.upsert({
+    where: { patientId: data.patientId },
+    create: data,
+    update: data,
+    include: antenatalEnrollmentInclude,
+  });
+}

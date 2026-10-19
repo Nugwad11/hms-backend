@@ -31,15 +31,23 @@
  * same rule laboratory applies to its `specimen` bundle.
  */
 import { requireFacilityId } from "../../platform/db/request-context.js";
-import { withReadTransaction } from "../../platform/db/transaction.js";
+import { nextBusinessId, withReadTransaction, withTenantTransaction } from "../../platform/db/transaction.js";
+import { formatBusinessId, newId } from "../../shared/ids.js";
+import { ID_SERIES } from "../../config/constants.js";
+import { NotFoundError } from "../../platform/errors/index.js";
+import { writeAudit } from "../../platform/audit/writer.js";
+import { currentContext } from "../../http/middleware/request-context.js";
 import {
+  createPrescriptionRow,
   findDrugs,
+  findPatientByEmrOrId,
   findPrescriptions,
   type MoneyValue,
   type PrescriptionLineRow,
   type PrescriptionRow,
 } from "./repository.js";
 import type {
+  CreatePrescriptionInput,
   DrugWire,
   PrescriptionLineWire,
   PrescriptionsQuery,
@@ -155,3 +163,57 @@ export function listDrugs(): Promise<DrugWire[]> {
     { facilityId },
   );
 }
+
+export function createPrescription(input: CreatePrescriptionInput): Promise<PrescriptionWire> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const patient = await findPatientByEmrOrId(tx, facilityId, input.patient);
+      if (!patient) throw new NotFoundError("Patient", input.patient);
+      const ctx = currentContext();
+      const now = new Date();
+      const seq = await nextBusinessId(tx, ID_SERIES.PRESCRIPTION.key, ID_SERIES.PRESCRIPTION.period, now);
+      const prescriptionId = formatBusinessId(ID_SERIES.PRESCRIPTION, now, seq);
+
+      const row = await createPrescriptionRow(tx, {
+        id: newId(),
+        facility: { connect: { id: facilityId } },
+        prescriptionId,
+        patient: { connect: { id: patient.id } },
+        businessUnit: input.businessUnit,
+        writtenVia: input.writtenVia,
+        state: "Open",
+        origin: "Internal",
+        writtenAt: now,
+        allergyAlert: input.allergyAlert ?? null,
+        ...(ctx?.actor?.userId ? { prescribedBy: { connect: { id: ctx.actor.userId } } } : {}),
+        lines: {
+          create: input.lines.map((line, idx) => ({
+            id: newId(),
+            facilityId,
+            generic: line.generic,
+            brand: line.brand,
+            strength: line.strength,
+            frequency: line.frequency,
+            dose: line.dose ?? null,
+            durationDays: line.durationDays,
+            refillable: line.refillable,
+            note: line.note ?? null,
+            sortOrder: idx,
+          })),
+        },
+      });
+
+      await writeAudit(tx, {
+        action: "pharmacy.prescription_created",
+        entityType: "prescription",
+        entityId: row.id,
+        businessId: prescriptionId,
+        after: { ...input },
+      });
+
+      return toPrescriptionWire(row);
+    },
+    { facilityId },
+  );
+}

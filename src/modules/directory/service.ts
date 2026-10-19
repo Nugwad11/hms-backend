@@ -14,8 +14,12 @@
 import { env } from "../../config/env.js";
 import { addDays, startOfDayInZone, toDateKey } from "../../shared/datetime.js";
 import { requireFacilityId } from "../../platform/db/request-context.js";
-import { withReadTransaction } from "../../platform/db/transaction.js";
+import { withReadTransaction, withTenantTransaction } from "../../platform/db/transaction.js";
+import { newId } from "../../shared/ids.js";
+import { NotFoundError } from "../../platform/errors/index.js";
+import { writeAudit } from "../../platform/audit/writer.js";
 import {
+  createMedicalHistoryRow,
   findActiveDepartments,
   findAppointmentDepartments,
   findBeds,
@@ -23,12 +27,14 @@ import {
   findClinics,
   findDrugBatches,
   findMedicalHistory,
+  findPatientByEmrOrId,
   findReferralCompanies,
   findResources,
 } from "./repository.js";
 import type {
   BedOccupancyWire,
   ClinicWire,
+  CreateMedicalHistoryInput,
   DrugBatchWire,
   MedicalHistoryEntryWire,
   MedicalHistoryQuery,
@@ -139,6 +145,47 @@ export function listMedicalHistory(query: MedicalHistoryQuery): Promise<MedicalH
     { facilityId },
   );
 }
+
+export function createMedicalHistory(input: CreateMedicalHistoryInput): Promise<MedicalHistoryEntryWire> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const patient = await findPatientByEmrOrId(tx, facilityId, input.patient);
+      if (!patient) throw new NotFoundError("Patient", input.patient);
+      const now = new Date();
+      const row = await createMedicalHistoryRow(tx, {
+        id: newId(),
+        facilityId,
+        patientId: patient.id,
+        condition: input.condition,
+        since: input.since,
+        status: input.status,
+        notes: input.notes ?? null,
+        recordedAt: now,
+      });
+
+      await writeAudit(tx, {
+        action: "medical_history.recorded",
+        entityType: "medical_history_entry",
+        entityId: row.id,
+        businessId: patient.emrId,
+        after: { ...input },
+      });
+
+      return {
+        id: row.id,
+        patientEmrId: patient.emrId,
+        condition: row.condition,
+        since: row.since,
+        status: row.status as MedicalHistoryEntryWire["status"],
+        ...(row.notes === null ? {} : { notes: row.notes }),
+        recordedAt: row.recordedAt.toISOString(),
+      };
+    },
+    { facilityId },
+  );
+}
+
 
 /** `GET /api/v1/referral-companies` — the active referral/insurance partners. */
 export function listReferralCompanies(): Promise<ReferralCompanyWire[]> {

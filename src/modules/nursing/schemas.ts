@@ -164,3 +164,46 @@ export interface SpecialEventWire {
   /** `recordedByName` is a non-null column — every event names its author. */
   recordedBy: string;
 }
+
+export const createClinicalTaskSchema = z.object({
+  patient: z.union([patientEmrIdSchema, z.uuid()]),
+  category: z.enum([
+    "Temperature",
+    "Blood pressure",
+    "Pulse",
+    "Respiratory rate",
+    "Oxygen saturation",
+    "Weight",
+    "Fluid balance",
+    "Medication",
+  ]),
+  taskCount: z.coerce.number().int().min(1).default(4),
+  interval: z.string().trim().min(1).default("4 hourly"),
+  intervalMinutes: z.coerce.number().int().min(1).default(240),
+  startsAt: z.coerce.date().optional(),
+  status: z.enum(["Due", "Overdue", "Completed"]).default("Due"),
+});
+export type CreateClinicalTaskInput = z.infer<typeof createClinicalTaskSchema>;
+
+export const createSpecialEventSchema = z.object({
+  patient: z.union([patientEmrIdSchema, z.uuid()]).optional(),
+  title: z.string().trim().min(1).max(200),
+  details: z.string().trim().min(1),
+  at: z.coerce.date().optional(),
+});
+export type CreateSpecialEventInput = z.infer<typeof createSpecialEventSchema>;
+
+export const createMarEntrySchema = z.object({
+  patient: z.union([patientEmrIdSchema, z.uuid()]),
+  drug: z.string().trim().min(1).max(200),
+  strength: z.string().trim().optional(),
+  frequency: z.string().trim().min(1).default("TDS"),
+  route: z.string().trim().min(1).default("Oral"),
+  dueAt: z.coerce.date().optional(),
+  status: z.enum(["Due", "Administered", "Not administered"]).default("Due"),
+  doseGiven: z.string().trim().optional(),
+  comment: z.string().trim().optional(),
+  prn: z.boolean().default(false),
+  timesGiven: z.coerce.number().int().min(0).default(0),
+});
+export type CreateMarEntryInput = z.infer<typeof createMarEntrySchema>;

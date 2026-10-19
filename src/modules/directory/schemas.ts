@@ -98,3 +98,12 @@ export interface BedOccupancyWire {
   reserved: number;
   percentOccupied: number;
 }
+
+export const createMedicalHistorySchema = z.object({
+  patient: z.union([patientEmrIdSchema, z.uuid()]),
+  condition: z.string().trim().min(1).max(200),
+  since: z.string().trim().min(1),
+  status: z.enum(["Active", "Chronic", "Resolved"]).default("Active"),
+  notes: z.string().trim().optional(),
+});
+export type CreateMedicalHistoryInput = z.infer<typeof createMedicalHistorySchema>;
