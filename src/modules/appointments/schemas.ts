@@ -45,6 +45,7 @@ export interface AppointmentWire {
   id: string;
   patientEmrId: string;
   patientName: string;
+  patientPhone?: string | null;
   clinic: string | null;
   department: string | null;
   clinician: string | null;
@@ -58,6 +59,15 @@ export interface AppointmentWire {
   referralCompany?: string;
   checkedIn: boolean;
 }
+
+export const appointmentIdParamSchema = z.preprocess(
+  (val) => (Array.isArray(val) ? val.join("/") : val),
+  z.string().trim().min(1),
+);
+
+export const appointmentParamsSchema = z.object({
+  id: appointmentIdParamSchema,
+});
 
 export const appointmentCreateSchema = z
   .object({
@@ -77,3 +87,24 @@ export const appointmentCreateSchema = z
   .strip();
 
 export type AppointmentCreateInput = z.infer<typeof appointmentCreateSchema>;
+
+export const appointmentUpdateSchema = z
+  .object({
+    state: z.enum(["Confirmed", "Unconfirmed", "Missed"]).optional(),
+    checkedIn: z.boolean().optional(),
+    cancelled: z.boolean().optional(),
+    cancelReason: z.string().trim().max(500).nullable().optional(),
+    startsAt: z.coerce.date().optional(),
+    durationMinutes: z.coerce.number().int().min(5).max(480).optional(),
+    department: z.string().trim().min(1).max(120).nullable().optional(),
+    clinicId: z.string().nullable().optional(),
+    clinicianId: z.string().nullable().optional(),
+    roomResourceId: z.string().nullable().optional(),
+    notes: z.string().trim().max(1000).nullable().optional(),
+  })
+  .strip()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "supply at least one field to update",
+  });
+
+export type AppointmentUpdateInput = z.infer<typeof appointmentUpdateSchema>;

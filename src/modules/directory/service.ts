@@ -51,9 +51,10 @@ export function listClinics(): Promise<ClinicWire[]> {
   const facilityId = requireFacilityId();
   return withReadTransaction(
     async (tx) => {
-      const [clinics, appointments] = await Promise.all([
+      const [clinics, appointments, depts] = await Promise.all([
         findClinics(tx, facilityId),
         findAppointmentDepartments(tx, facilityId),
+        findActiveDepartments(tx, facilityId),
       ]);
       const departmentsByClinic = new Map<string, string[]>();
       for (const row of appointments) {
@@ -62,10 +63,17 @@ export function listClinics(): Promise<ClinicWire[]> {
         if (!departments.includes(row.department)) departments.push(row.department);
         departmentsByClinic.set(row.clinicId, departments);
       }
-      return clinics.map((clinic) => ({
-        name: clinic.name,
-        departments: (departmentsByClinic.get(clinic.id) ?? []).sort(),
-      }));
+      const allDeptNames = depts.map((d) => d.name);
+      return clinics.map((clinic) => {
+        let clinicDepts = (departmentsByClinic.get(clinic.id) ?? []).sort();
+        if (clinicDepts.length === 0) {
+          clinicDepts = allDeptNames;
+        }
+        return {
+          name: clinic.name,
+          departments: clinicDepts,
+        };
+      });
     },
     { facilityId },
   );

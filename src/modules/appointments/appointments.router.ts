@@ -14,12 +14,23 @@
  * the read half of the scheduling permission pair.
  */
 import { Router } from "express";
-import { created, sendPaginated } from "../../http/response.js";
+import { created, ok, sendPaginated } from "../../http/response.js";
 import { requireJsonBody } from "../../http/middleware/not-found.js";
 import { requirePermission } from "../../http/middleware/require-permission.js";
 import { validate } from "../../http/middleware/validate.js";
-import { createAppointment, listAppointments, listMissedAppointments } from "./service.js";
-import { appointmentCreateSchema, appointmentsListQuerySchema } from "./schemas.js";
+import {
+  createAppointment,
+  getAppointment,
+  listAppointments,
+  listMissedAppointments,
+  updateAppointment,
+} from "./service.js";
+import {
+  appointmentCreateSchema,
+  appointmentParamsSchema,
+  appointmentUpdateSchema,
+  appointmentsListQuerySchema,
+} from "./schemas.js";
 
 const router = Router();
 
@@ -50,6 +61,29 @@ router.post(
     const payload = appointmentCreateSchema.parse(req.body);
     const record = await createAppointment(payload);
     created(res, record, `${req.baseUrl}/${record.id}`);
+  },
+);
+
+router.patch(
+  "/*id",
+  requirePermission("scheduling:write"),
+  requireJsonBody,
+  validate({ params: appointmentParamsSchema, body: appointmentUpdateSchema }),
+  async (req, res) => {
+    const { id } = appointmentParamsSchema.parse(req.params);
+    const payload = appointmentUpdateSchema.parse(req.body);
+    const updated = await updateAppointment(id, payload);
+    ok(res, updated);
+  },
+);
+
+router.get(
+  "/*id",
+  requirePermission("scheduling:read"),
+  validate({ params: appointmentParamsSchema }),
+  async (req, res) => {
+    const { id } = appointmentParamsSchema.parse(req.params);
+    ok(res, await getAppointment(id));
   },
 );
 

@@ -13,12 +13,26 @@
  * on an audience.
  */
 import { randomUUID } from "node:crypto";
+import type { Prisma } from "@prisma/client";
 import { keysetWhere, toEnvelope, type Paginated, type SortField } from "../../shared/pagination.js";
 import { requireFacilityId } from "../../platform/db/request-context.js";
 import { runInTransaction, withReadTransaction } from "../../platform/db/transaction.js";
 import { NotFoundError } from "../../platform/errors/index.js";
-import { appointmentInclude, findPage, type AppointmentRow } from "./repository.js";
-import type { AppointmentCreateInput, AppointmentListQuery, AppointmentWire } from "./schemas.js";
+import { currentContext } from "../../http/middleware/request-context.js";
+import { writeAudit } from "../../platform/audit/writer.js";
+import {
+  appointmentInclude,
+  findAppointmentById,
+  findPage,
+  updateAppointmentRow,
+  type AppointmentRow,
+} from "./repository.js";
+import type {
+  AppointmentCreateInput,
+  AppointmentListQuery,
+  AppointmentUpdateInput,
+  AppointmentWire,
+} from "./schemas.js";
 
 /** Patient EMR ids are `EMR/YY/MM/NNNN` — matches `patientEmrIdSchema`. */
 const PATIENT_EMR_ID = /^EMR\/\d{2}\/\d{2}\/\d{4}$/;
@@ -42,6 +56,7 @@ function toAppointmentWire(row: AppointmentRow): AppointmentWire {
     id: row.appointmentId,
     patientEmrId: row.patient.emrId,
     patientName: `${row.patient.firstName} ${row.patient.lastName}`,
+    ...(row.patient.phone ? { patientPhone: row.patient.phone } : {}),
     clinic: row.clinic?.name ?? null,
     department: row.department,
     clinician: row.clinician === null ? null : clinicianName(row.clinician),
@@ -188,3 +203,107 @@ export async function createAppointment(input: AppointmentCreateInput): Promise<
     return toAppointmentWire(saved);
   }, { facilityId });
 }
+
+/** `PATCH /api/v1/appointments/*id` — update an appointment state, check-in, or schedule. */
+export async function updateAppointment(
+  idOrBusinessId: string,
+  input: AppointmentUpdateInput,
+): Promise<AppointmentWire> {
+  const facilityId = requireFacilityId();
+
+  return runInTransaction(
+    async (tx) => {
+      const existing = await findAppointmentById(tx, facilityId, idOrBusinessId);
+      if (!existing) {
+        throw new NotFoundError("Appointment", idOrBusinessId);
+      }
+
+      const patch: Prisma.AppointmentUpdateInput = {};
+      let action:
+        | "scheduling.appointment_state_changed"
+        | "scheduling.appointment_checked_in"
+        | "scheduling.appointment_cancelled" = "scheduling.appointment_state_changed";
+
+      if (input.state !== undefined) {
+        patch.state = input.state;
+      }
+
+      if (input.checkedIn !== undefined) {
+        patch.checkedIn = input.checkedIn;
+        if (input.checkedIn) {
+          patch.checkedInAt = new Date();
+          action = "scheduling.appointment_checked_in";
+        }
+      }
+
+      if (input.cancelled !== undefined) {
+        if (input.cancelled) {
+          patch.cancelledAt = new Date();
+          patch.cancelReason = input.cancelReason ?? "Cancelled by user";
+          action = "scheduling.appointment_cancelled";
+        } else {
+          patch.cancelledAt = null;
+          patch.cancelReason = null;
+        }
+      }
+
+      if (input.startsAt !== undefined) {
+        const startsAt = new Date(input.startsAt);
+        patch.startsAt = startsAt;
+        const duration = input.durationMinutes ?? existing.durationMinutes;
+        patch.endsAt = new Date(startsAt.getTime() + duration * 60_000);
+      }
+
+      if (input.durationMinutes !== undefined) {
+        patch.durationMinutes = input.durationMinutes;
+        const startsAt = patch.startsAt ? new Date(patch.startsAt as Date) : existing.startsAt;
+        patch.endsAt = new Date(startsAt.getTime() + input.durationMinutes * 60_000);
+      }
+
+      if (input.department !== undefined) patch.department = input.department;
+      if (input.clinicId !== undefined) {
+        patch.clinic = input.clinicId ? { connect: { id: input.clinicId } } : { disconnect: true };
+      }
+      if (input.clinicianId !== undefined) {
+        patch.clinician = input.clinicianId ? { connect: { id: input.clinicianId } } : { disconnect: true };
+      }
+      if (input.roomResourceId !== undefined) {
+        patch.room = input.roomResourceId ? { connect: { id: input.roomResourceId } } : { disconnect: true };
+      }
+      if (input.notes !== undefined) patch.notes = input.notes;
+
+      const updated = await updateAppointmentRow(tx, facilityId, existing.id, patch);
+      if (!updated) throw new NotFoundError("Appointment", idOrBusinessId);
+
+      const ctx = currentContext();
+      await writeAudit(
+        tx,
+        {
+          action,
+          entityType: "appointment",
+          entityId: updated.id,
+          businessId: updated.appointmentId,
+          before: { state: existing.state, checkedIn: existing.checkedIn },
+          after: { state: updated.state, checkedIn: updated.checkedIn, ...input },
+        },
+        ctx?.requestId ? { requestId: ctx.requestId } : {},
+      );
+
+      return toAppointmentWire(updated);
+    },
+    { facilityId },
+  );
+}
+
+/** `GET /api/v1/appointments/*id` — read single appointment details. */
+export function getAppointment(idOrBusinessId: string): Promise<AppointmentWire> {
+  const facilityId = requireFacilityId();
+  return withReadTransaction(
+    async (tx) => {
+      const row = await findAppointmentById(tx, facilityId, idOrBusinessId);
+      if (!row) throw new NotFoundError("Appointment", idOrBusinessId);
+      return toAppointmentWire(row);
+    },
+    { facilityId },
+  );
+}

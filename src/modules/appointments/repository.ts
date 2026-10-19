@@ -24,7 +24,7 @@ export interface AppointmentRow {
   referredBy: string | null;
   checkedIn: boolean;
   cancelledAt: Date | null;
-  patient: { emrId: string; firstName: string; lastName: string };
+  patient: { emrId: string; firstName: string; lastName: string; phone: string | null };
   clinic: { name: string } | null;
   clinician: { title: string | null; firstName: string; lastName: string } | null;
   room: { name: string } | null;
@@ -32,7 +32,7 @@ export interface AppointmentRow {
 }
 
 export const appointmentInclude = {
-  patient: { select: { emrId: true, firstName: true, lastName: true } },
+  patient: { select: { emrId: true, firstName: true, lastName: true, phone: true } },
   clinic: { select: { name: true } },
   clinician: { select: { title: true, firstName: true, lastName: true } },
   room: { select: { name: true } },
@@ -50,6 +50,42 @@ export function findPage(
 ): Promise<AppointmentRow[]> {
   return tx.appointment.findMany({
     ...options,
+    include: appointmentInclude,
+  });
+}
+
+/** Find a single appointment by UUID or business ID (e.g. APT/26/10/0102). */
+export function findAppointmentById(
+  tx: Tx,
+  facilityId: string,
+  idOrBusinessId: string,
+): Promise<AppointmentRow | null> {
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idOrBusinessId);
+  return tx.appointment.findFirst({
+    where: {
+      facilityId,
+      OR: [
+        { appointmentId: idOrBusinessId },
+        ...(isUuid ? [{ id: idOrBusinessId }] : []),
+      ],
+    },
+    include: appointmentInclude,
+  });
+}
+
+/** Update an appointment row and return it with relations attached. */
+export function updateAppointmentRow(
+  tx: Tx,
+  _facilityId: string,
+  appointmentRecordId: string,
+  data: Prisma.AppointmentUpdateInput,
+): Promise<AppointmentRow | null> {
+  return tx.appointment.update({
+    where: { id: appointmentRecordId },
+    data: {
+      ...data,
+      updatedAt: new Date(),
+    },
     include: appointmentInclude,
   });
 }
