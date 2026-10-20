@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as PrismaModule from "../../platform/db/prisma.js";
 import { runWithContext } from "../../platform/db/request-context.js";
-import { listAntenatalEnrollments } from "./service.js";
+import { createAntenatalEnrollment, listAntenatalEnrollments } from "./service.js";
 import { db, fakeAntenatalEnrollment, fakePatient } from "../../test-support/fake-db.js";
 
 vi.mock("../../platform/db/prisma.js", async (importOriginal) => {
@@ -178,5 +178,37 @@ describe("listAntenatalEnrollments", () => {
     const rows = await inFacility(() => listAntenatalEnrollments({}));
 
     expect(rows.map((r) => r.patientEmrId)).toEqual(["EMR/16/05/0001"]);
+  });
+});
+
+/* ----------------------------------------------- createAntenatalEnrollment */
+
+describe("createAntenatalEnrollment", () => {
+  it("creates an antenatal enrollment and schedules milestone appointments till birth", async () => {
+    seedAntenatal();
+
+    const result = await inFacility(() =>
+      createAntenatalEnrollment({
+        patient: "EMR/16/05/0001",
+        reason: "Routine",
+        obstetrician: "Dr. F. Lawal",
+        lmp: "2026-01-01",
+        lmpSource: "Scan",
+        fatherName: "Mr. Father",
+        fatherPhone: "+234 800 000 0000",
+        scheduleVisits: true,
+      }),
+    );
+
+    expect(result.patientEmrId).toBe("EMR/16/05/0001");
+    expect(result.reason).toBe("Routine");
+    expect(result.visits).toBeDefined();
+    expect(result.visits!.length).toBe(8);
+
+    // Verify appointments were logged in db
+    const apts = db.state.appointments.filter((a) => a.department === "Antenatal Care");
+    expect(apts.length).toBe(8);
+    expect(apts[0]!.appointmentId).toMatch(/^APT\/\d{2}\/\d{2}\/\d{4}$/);
+    expect(apts[0]!.state).toBe("Confirmed");
   });
 });

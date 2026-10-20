@@ -48,6 +48,16 @@ export type AntenatalReasonWire = "Routine" | "Complication";
 /** The contract's `lmpSource` union, verbatim. */
 export type LmpSourceWire = "Patient" | "Scan" | "Unknown";
 
+export interface AntenatalVisitWire {
+  visitNumber: number;
+  week: number;
+  title: string;
+  description: string;
+  scheduledDate: string;
+  appointmentId: string;
+  status: "Scheduled" | "Completed" | "Missed";
+}
+
 export interface AntenatalEnrollmentWire {
   patientEmrId: string;
   patientName: string;
@@ -69,6 +79,7 @@ export interface AntenatalEnrollmentWire {
   para?: number;
   miscarriages?: number;
   packagePlan?: string;
+  visits?: AntenatalVisitWire[];
 }
 
 export const createAntenatalEnrollmentSchema = z.object({
@@ -86,5 +97,6 @@ export const createAntenatalEnrollmentSchema = z.object({
   para: z.coerce.number().int().min(0).optional(),
   miscarriages: z.coerce.number().int().min(0).optional(),
   packagePlan: z.string().trim().optional(),
+  scheduleVisits: z.boolean().default(true),
 });
 export type CreateAntenatalEnrollmentInput = z.infer<typeof createAntenatalEnrollmentSchema>;

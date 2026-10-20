@@ -40,6 +40,7 @@ import {
 import type {
   AntenatalEnrollmentWire,
   AntenatalQuery,
+  AntenatalVisitWire,
   CreateAntenatalEnrollmentInput,
 } from "./schemas.js";
 
@@ -62,6 +63,49 @@ function patientScope(patient: string | undefined): {
     : { patientId: patient };
 }
 
+const ANC_MILESTONES = [
+  {
+    week: 12,
+    title: "ANC Contact 1 - Booking & 1st Trimester Screen",
+    description: "Initial booking review, baseline laboratory screens, ultrasound dating, nutritional guidance",
+  },
+  {
+    week: 20,
+    title: "ANC Contact 2 - Mid-Trimester Anomaly Scan",
+    description: "Fetal anomaly evaluation, placental localization, maternal blood pressure & urine dipstick",
+  },
+  {
+    week: 26,
+    title: "ANC Contact 3 - Gestational Diabetes & Rh Screening",
+    description: "OGTT glucose tolerance test, Anti-D prophylaxis review if Rh-negative, fundal height",
+  },
+  {
+    week: 30,
+    title: "ANC Contact 4 - 3rd Trimester Growth & Pre-eclampsia Check",
+    description: "Fetal growth monitoring, maternal blood pressure & urine protein check",
+  },
+  {
+    week: 34,
+    title: "ANC Contact 5 - Fetal Presentation & Tetanus Prophylaxis",
+    description: "Fetal lie and presentation check, second Td dose, maternal hemoglobin screening",
+  },
+  {
+    week: 36,
+    title: "ANC Contact 6 - Birth Plan & Term Preparation",
+    description: "Confirm cephalic presentation, birth plan & emergency readiness discussion, GBS screening",
+  },
+  {
+    week: 38,
+    title: "ANC Contact 7 - Term Fetal Wellbeing Assessment",
+    description: "Fetal heart rate auscultation, fetal movement tracking, cervical readiness assessment",
+  },
+  {
+    week: 40,
+    title: "ANC Contact 8 - Due Date Assessment & Delivery Standby",
+    description: "Assessment at expected delivery date (EDD), amniotic fluid check, labor induction standby",
+  },
+];
+
 function toAntenatalWire(row: AntenatalEnrollmentRow): AntenatalEnrollmentWire {
   return {
     patientEmrId: row.patient.emrId,
@@ -80,6 +124,9 @@ function toAntenatalWire(row: AntenatalEnrollmentRow): AntenatalEnrollmentWire {
     ...(row.para === null ? {} : { para: row.para }),
     ...(row.miscarriages === null ? {} : { miscarriages: row.miscarriages }),
     ...(row.packagePlan === null ? {} : { packagePlan: row.packagePlan }),
+    ...(row.visits && Array.isArray(row.visits) && row.visits.length > 0
+      ? { visits: row.visits as AntenatalVisitWire[] }
+      : {}),
   };
 }
 
@@ -121,6 +168,73 @@ export function createAntenatalEnrollment(
         eddDate = new Date(now.getTime() + 240 * 24 * 60 * 60 * 1000);
       }
 
+      const visits: AntenatalVisitWire[] = [];
+
+      if (input.scheduleVisits !== false) {
+        // Query existing appointments to generate sequential appointment IDs
+        const existingApts = await tx.appointment.findMany({
+          where: { facilityId },
+        });
+
+        let highestSeq = existingApts.reduce((max, apt) => {
+          const match = apt.appointmentId.match(/^APT\/\d{2}\/\d{2}\/([0-9]{4})$/);
+          return match ? Math.max(max, Number(match[1])) : max;
+        }, 100);
+
+        const baseLmpMs = (lmpDate ?? new Date(eddDate.getTime() - 280 * 24 * 60 * 60 * 1000)).getTime();
+
+        for (let i = 0; i < ANC_MILESTONES.length; i++) {
+          const milestone = ANC_MILESTONES[i]!;
+          const targetTime = new Date(baseLmpMs + milestone.week * 7 * 24 * 60 * 60 * 1000);
+          targetTime.setUTCHours(9, 0, 0, 0);
+
+          // If milestone is already in the past, schedule booking visit for tomorrow at 09:00
+          let aptTime = targetTime;
+          if (aptTime.getTime() < now.getTime()) {
+            if (i === 0) {
+              aptTime = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+              aptTime.setUTCHours(9, 0, 0, 0);
+            }
+          }
+
+          highestSeq++;
+          const iso = aptTime.toISOString();
+          const prefix = `APT/${iso.slice(2, 4)}/${iso.slice(5, 7)}/`;
+          const appointmentId = `${prefix}${String(highestSeq).padStart(4, "0")}`;
+
+          await tx.appointment.create({
+            data: {
+              id: newId(),
+              facilityId,
+              appointmentId,
+              patientId: patient.id,
+              clinicId: null,
+              clinicianId: null,
+              roomResourceId: null,
+              department: "Antenatal Care",
+              appointmentType: i === 0 ? "Regular visit" : "Follow up visit",
+              state: "Confirmed",
+              startsAt: aptTime,
+              endsAt: new Date(aptTime.getTime() + 30 * 60_000),
+              durationMinutes: 30,
+              walkIn: false,
+              notes: `${milestone.title} (${milestone.week} Weeks) — ${milestone.description} [ANC Booking: ${patient.emrId}]`,
+              checkedIn: false,
+            },
+          });
+
+          visits.push({
+            visitNumber: i + 1,
+            week: milestone.week,
+            title: milestone.title,
+            description: milestone.description,
+            scheduledDate: toDateKey(aptTime),
+            appointmentId,
+            status: "Scheduled",
+          });
+        }
+      }
+
       const row = await upsertAntenatalEnrollmentRow(tx, {
         id: newId(),
         facilityId,
@@ -138,6 +252,7 @@ export function createAntenatalEnrollment(
         para: input.para ?? null,
         miscarriages: input.miscarriages ?? null,
         packagePlan: input.packagePlan ?? null,
+        visits: visits as any,
         bookedAt: now,
       });
 
@@ -146,7 +261,7 @@ export function createAntenatalEnrollment(
         entityType: "antenatal_enrollment",
         entityId: row.id,
         businessId: patient.emrId,
-        after: { ...input },
+        after: { ...input, scheduledVisitsCount: visits.length },
       });
 
       return toAntenatalWire(row);

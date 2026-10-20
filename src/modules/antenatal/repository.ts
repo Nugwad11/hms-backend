@@ -50,6 +50,7 @@ export interface AntenatalEnrollmentRow {
   para: number | null;
   miscarriages: number | null;
   packagePlan: string | null;
+  visits?: unknown;
   patient: EmbeddedPatient;
 }
 

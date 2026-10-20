@@ -3190,6 +3190,7 @@ export interface FakeDb {
       findMany(
         input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
       ): Promise<FakeAntenatalEnrollmentRowWithPatient[]>;
+      upsert(input: { where: Row; create: Row; update: Row; include?: Row }): Promise<FakeAntenatalEnrollmentRowWithPatient>;
     };
     medicalReport: {
       findMany(
@@ -4615,6 +4616,39 @@ export function createFakeDb(): FakeDb {
         const filtered = withRelations.filter((r) => matchesWhere(r, where));
         const ordered = sortRows(filtered, orderBy) as FakeAntenatalEnrollmentRowWithPatient[];
         return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+      upsert: ({ where, create, update }) => {
+        let row = state.antenatalEnrollments.find((candidate) => matchesWhere(candidate, where));
+        if (row === undefined) {
+          row = {
+            id: typeof create["id"] === "string" ? create["id"] : "anc-new",
+            facilityId: typeof create["facilityId"] === "string" ? create["facilityId"] : "fac-1",
+            patientId: String(create["patientId"]),
+            bookedAt: create["bookedAt"] instanceof Date ? create["bookedAt"] : new Date(),
+            reason: String(create["reason"] ?? "Routine"),
+            complicationNote: (create["complicationNote"] as string | null) ?? null,
+            obstetricianId: (create["obstetricianId"] as string | null) ?? null,
+            obstetricianName: String(create["obstetricianName"] ?? "Dr. Obstetrician"),
+            lmp: create["lmp"] instanceof Date ? create["lmp"] : null,
+            lmpSource: String(create["lmpSource"] ?? "Patient"),
+            edd: create["edd"] instanceof Date ? create["edd"] : new Date(),
+            fatherName: String(create["fatherName"] ?? "Not specified"),
+            fatherPhone: String(create["fatherPhone"] ?? "—"),
+            fatherBloodGroup: (create["fatherBloodGroup"] as string | null) ?? null,
+            gravida: typeof create["gravida"] === "number" ? create["gravida"] : null,
+            para: typeof create["para"] === "number" ? create["para"] : null,
+            miscarriages: typeof create["miscarriages"] === "number" ? create["miscarriages"] : null,
+            packagePlan: (create["packagePlan"] as string | null) ?? null,
+            visits: Array.isArray(create["visits"]) ? create["visits"] : [],
+            outcomeRecorded: false,
+            outcome: null,
+            outcomeAt: null,
+          } as FakeAntenatalEnrollmentRow;
+          state.antenatalEnrollments.push(row);
+        } else {
+          applyData(row, update);
+        }
+        return Promise.resolve(withAntenatalEnrollmentPatient(row));
       },
     },
     medicalReport: {
