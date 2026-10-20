@@ -339,4 +339,91 @@ export interface InvitationSentWire {
   userId: string;
   email: string;
   expiresAt: string;
+  staffNumber?: string | null | undefined;
 }
+
+/* --------------------------------------------------------------- settings */
+
+export const staffIdSeparatorSchema = z.enum(["-", "/", ".", "none"]);
+export type StaffIdSeparator = z.infer<typeof staffIdSeparatorSchema>;
+
+export const staffIdFormatSchema = z.object({
+  enabled: z.boolean().default(true),
+  prefix: z.string().trim().min(1).max(20).default("STF"),
+  separator: staffIdSeparatorSchema.default("-"),
+  includeYear: z.boolean().default(false),
+  yearFormat: z.enum(["YYYY", "YY"]).default("YYYY"),
+  padding: z.number().int().min(3).max(8).default(4),
+  nextNumber: z.number().int().min(1).default(1),
+});
+
+export type StaffIdFormat = z.infer<typeof staffIdFormatSchema>;
+
+export const updateSettingsSchema = z
+  .object({
+    staffIdFormat: staffIdFormatSchema.partial().optional(),
+  })
+  .strict();
+
+export type UpdateSettingsInput = z.infer<typeof updateSettingsSchema>;
+
+/* ------------------------------------------------------------- bulk users */
+
+export const bulkUserItemSchema = z
+  .object({
+    firstName: z.string().trim().min(1).max(100),
+    lastName: z.string().trim().min(1).max(100),
+    email: z.string().trim().min(3).max(320).email(),
+    departmentId: z.string().uuid().optional(),
+    departmentName: z.string().trim().optional(),
+    roleIds: z.array(z.string().uuid()).optional(),
+    roleNames: z.array(z.string().trim()).optional(),
+    categoryId: z.string().uuid().optional(),
+    categoryName: z.string().trim().optional(),
+    title: z.string().trim().max(50).optional(),
+    speciality: z.string().trim().max(120).optional(),
+    staffNumber: z.string().trim().max(50).optional(),
+  })
+  .strict();
+
+export type BulkUserItem = z.infer<typeof bulkUserItemSchema>;
+
+export const bulkRegisterUsersSchema = z
+  .object({
+    users: z.array(bulkUserItemSchema).min(1).max(500),
+  })
+  .strict();
+
+export type BulkRegisterUsersInput = z.infer<typeof bulkRegisterUsersSchema>;
+
+export interface BulkUserRowResult {
+  index: number;
+  email: string;
+  name: string;
+  success: boolean;
+  userId?: string;
+  staffNumber?: string | null | undefined;
+  error?: string;
+}
+
+export interface BulkRegisterUsersResultWire {
+  total: number;
+  registeredCount: number;
+  failedCount: number;
+  results: BulkUserRowResult[];
+}
+
+export interface FacilitySettingsWire {
+  facility: {
+    id: string;
+    name: string;
+    slug: string;
+    phone: string | null;
+    email: string | null;
+    timezone: string;
+    currency: string;
+  };
+  staffIdFormat: StaffIdFormat;
+  sampleStaffId: string;
+}
+

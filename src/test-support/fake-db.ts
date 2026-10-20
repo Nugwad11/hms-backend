@@ -107,6 +107,7 @@ export type FakeSessionUser = {
 export type FakeMembership = {
   userId: string;
   facilityId: string;
+  staffNumber?: string | null;
   isDefault: boolean;
   active: boolean;
   facility: {
@@ -3846,7 +3847,8 @@ export function createFakeDb(): FakeDb {
         const row = state.memberships.find(
           (m) =>
             (where["userId"] === undefined || m.userId === where["userId"]) &&
-            (where["facilityId"] === undefined || m.facilityId === where["facilityId"]),
+            (where["facilityId"] === undefined || m.facilityId === where["facilityId"]) &&
+            (where["staffNumber"] === undefined || m.staffNumber === where["staffNumber"]),
         );
         return Promise.resolve(row === undefined ? null : { ...row });
       },

@@ -60,23 +60,23 @@ export function invitationEmail(input: InvitationEmailInput): MailMessage {
   const text = [
     `Hello ${fullName},`,
     "",
-    `${input.inviterName} has invited you to join ${input.facilityName} on ${env.APP_NAME}.`,
+    `You have been registered as a staff member at ${input.facilityName} on ${env.APP_NAME}.`,
     "",
     `Role(s): ${roles}`,
     `Department: ${input.departmentName}`,
-    ...(note ? ["", `Message from ${input.inviterName}:`, note] : []),
+    ...(note ? ["", `Note from administrator:`, note] : []),
     "",
-    "Set your password and activate your account:",
+    "Please set your password and activate your account:",
     input.acceptUrl,
     "",
-    `This link expires on ${expiry}. If it expires, ask an administrator to resend the invitation.`,
+    `This link expires on ${expiry}. If it expires, ask an administrator to resend your activation link.`,
     "",
-    `If you were not expecting this invitation, you can ignore this email.`,
+    `If you were not expecting this registration, you can contact your hospital administrator.`,
   ].join("\n");
 
   const html = [
     `<p>Hello ${escapeHtml(fullName)},</p>`,
-    `<p><strong>${escapeHtml(input.inviterName)}</strong> has invited you to join ` +
+    `<p>You have been registered as a staff member at ` +
       `<strong>${escapeHtml(input.facilityName)}</strong> on ${escapeHtml(env.APP_NAME)}.</p>`,
     "<ul>",
     `<li><strong>Role(s):</strong> ${escapeHtml(roles)}</li>`,
@@ -84,13 +84,13 @@ export function invitationEmail(input: InvitationEmailInput): MailMessage {
     "</ul>",
     ...(note ? [`<blockquote>${escapeHtml(note)}</blockquote>`] : []),
     `<p><a href="${escapeHtml(input.acceptUrl)}">Set your password and activate your account</a></p>`,
-    `<p>This link expires on ${escapeHtml(expiry)}. If it expires, ask an administrator to resend the invitation.</p>`,
-    `<p style="color:#666">If you were not expecting this invitation, you can ignore this email.</p>`,
+    `<p>This link expires on ${escapeHtml(expiry)}. If it expires, ask an administrator to resend your activation link.</p>`,
+    `<p style="color:#666">If you were not expecting this registration, you can contact your hospital administrator.</p>`,
   ].join("\n");
 
   return {
     to: input.to,
-    subject: `You have been invited to ${input.facilityName} on ${env.APP_NAME}`,
+    subject: `Welcome to ${input.facilityName} - Set your password`,
     text,
     html,
   };

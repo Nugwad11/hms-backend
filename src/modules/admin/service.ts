@@ -59,9 +59,13 @@ import {
 import * as repo from "./repository.js";
 import type {
   AcceptInvitationInput,
+  BulkRegisterUsersInput,
+  BulkRegisterUsersResultWire,
+  BulkUserRowResult,
   CategoryBody,
   DepartmentBody,
   DepartmentWire,
+  FacilitySettingsWire,
   InvitationAcceptedWire,
   InvitationPreviewWire,
   InvitationSentWire,
@@ -73,9 +77,11 @@ import type {
   RoleWire,
   SetUserRolesInput,
   SetUserStatusInput,
+  StaffIdFormat,
   StaffUserWire,
   UpdateDepartmentInput,
   UpdateRoleInput,
+  UpdateSettingsInput,
   UpdateUserInput,
   UpdateCategoryInput,
   UserCategoryWire,
@@ -384,6 +390,74 @@ interface PreparedInvitation {
   facilityName: string;
   roleNames: string[];
   departmentName: string;
+  staffNumber?: string | null;
+}
+
+export function generateStaffId(format: StaffIdFormat, sequence: number, date: Date = new Date()): string {
+  const sep = format.separator === "none" ? "" : format.separator;
+  const yearStr = format.includeYear
+    ? format.yearFormat === "YY"
+      ? date.getFullYear().toString().slice(-2)
+      : date.getFullYear().toString()
+    : "";
+  const paddedNum = String(sequence).padStart(format.padding, "0");
+
+  if (yearStr) {
+    return `${format.prefix}${sep}${yearStr}${sep}${paddedNum}`;
+  }
+  return `${format.prefix}${sep}${paddedNum}`;
+}
+
+export function parseStaffIdFormat(rawSettings: unknown): StaffIdFormat {
+  const settings = (rawSettings && typeof rawSettings === "object" ? rawSettings : {}) as Record<string, any>;
+  const raw = settings.staffIdFormat ?? {};
+  return {
+    enabled: raw.enabled !== false,
+    prefix: typeof raw.prefix === "string" && raw.prefix.trim() ? raw.prefix.trim().toUpperCase() : "STF",
+    separator: ["-", "/", ".", "none"].includes(raw.separator) ? raw.separator : "-",
+    includeYear: Boolean(raw.includeYear),
+    yearFormat: raw.yearFormat === "YY" ? "YY" : "YYYY",
+    padding: typeof raw.padding === "number" && raw.padding >= 3 && raw.padding <= 8 ? raw.padding : 4,
+    nextNumber: typeof raw.nextNumber === "number" && raw.nextNumber >= 1 ? raw.nextNumber : 1,
+  };
+}
+
+export async function allocateStaffId(
+  tx: Tx,
+  facilityId: string,
+  now: Date = new Date(),
+): Promise<string | null> {
+  const facility = await repo.findFacilityWithSettings(tx, facilityId);
+  if (!facility) return null;
+
+  const currentSettings = (facility.settings && typeof facility.settings === "object" ? facility.settings : {}) as Record<string, any>;
+  const format = parseStaffIdFormat(currentSettings);
+  if (!format.enabled) return null;
+
+  let currentNum = format.nextNumber;
+  let candidate = "";
+  let attempts = 0;
+
+  while (attempts < 1000) {
+    candidate = generateStaffId(format, currentNum, now);
+    const existing = await repo.findMembershipByStaffNumber(tx, facilityId, candidate);
+    currentNum++;
+    if (!existing) {
+      break;
+    }
+    attempts++;
+  }
+
+  const updatedSettings = {
+    ...currentSettings,
+    staffIdFormat: {
+      ...format,
+      nextNumber: currentNum,
+    },
+  };
+
+  await repo.updateFacilitySettingsJson(tx, facilityId, updatedSettings);
+  return candidate;
 }
 
 async function deliverInvitation(prepared: PreparedInvitation, inviterName: string, message: string | undefined): Promise<void> {
@@ -458,13 +532,20 @@ export async function inviteUser(
     }
 
     const existingMemberships = createNew ? 0 : await repo.countMembershipsForUser(tx, user.id);
+
+    let staffNumber = input.staffNumber?.trim() || null;
+    if (!staffNumber) {
+      const allocated = await allocateStaffId(tx, actor.facilityId, now);
+      if (allocated) staffNumber = allocated;
+    }
+
     await repo.createMembership(tx, {
       id: newId(),
       userId: user.id,
       facilityId: actor.facilityId,
       departmentId: department.id,
       categoryId: category?.id ?? null,
-      staffNumber: input.staffNumber ?? null,
+      staffNumber,
       isDefault: existingMemberships === 0,
     });
     await repo.addUserRoles(tx, user.id, roles.map((role) => role.id));
@@ -483,7 +564,7 @@ export async function inviteUser(
         roleIds: roles.map((role) => role.id),
         departmentId: department.id,
         categoryId: category?.id ?? null,
-        staffNumber: input.staffNumber ?? null,
+        staffNumber,
       },
     });
 
@@ -498,6 +579,7 @@ export async function inviteUser(
           departmentId: department.id,
           categoryId: category?.id ?? null,
           roleIds: roles.map((role) => role.id),
+          staffNumber,
         },
       },
       auditMeta(ctx),
@@ -514,6 +596,7 @@ export async function inviteUser(
       facilityName: facility?.name ?? "your facility",
       roleNames: roles.map((role) => role.name),
       departmentName: department.name,
+      staffNumber,
     };
   });
 
@@ -522,6 +605,7 @@ export async function inviteUser(
     userId: prepared.userId,
     email: prepared.email,
     expiresAt: prepared.expiresAt.toISOString(),
+    staffNumber: prepared.staffNumber,
   };
 }
 
@@ -1427,4 +1511,288 @@ export async function acceptInvitation(
   });
 
   return { email: user.email, activated: true };
+}
+
+/* ------------------------------------------------------------- bulk registration */
+
+export async function bulkRegisterUsers(
+  input: BulkRegisterUsersInput,
+  ctx: AdminRequestContext,
+): Promise<BulkRegisterUsersResultWire> {
+  const actor = requireActor();
+  assertPermission(actor.permissions, P.ADMIN_MANAGE_USERS);
+
+  const results: BulkUserRowResult[] = [];
+  let registeredCount = 0;
+  let failedCount = 0;
+
+  for (let i = 0; i < input.users.length; i++) {
+    const item = input.users[i]!;
+    const email = item.email.trim().toLowerCase();
+    const fullName = `${item.firstName} ${item.lastName}`.trim();
+
+    try {
+      const now = new Date();
+      const expiresAt = addDays(now, env.INVITATION_TTL_DAYS);
+
+      const prepared = await withFacility(actor.facilityId, async (tx): Promise<PreparedInvitation> => {
+        // Resolve department
+        let department = null;
+        if (item.departmentId) {
+          department = await repo.findDepartmentById(tx, item.departmentId);
+        } else if (item.departmentName) {
+          const trimmed = item.departmentName.trim().toLowerCase();
+          const allDepts = await repo.listDepartments(tx, actor.facilityId);
+          department = allDepts.find(
+            (d) => d.name.toLowerCase() === trimmed || (d.code && d.code.toLowerCase() === trimmed),
+          ) ?? null;
+        }
+
+        if (!department || department.facilityId !== actor.facilityId) {
+          throw new ValidationError(`Department not found for '${item.departmentName || item.departmentId || "unspecified"}'.`);
+        }
+
+        // Resolve roles
+        let roleIds: string[] = [];
+        if (item.roleIds && item.roleIds.length > 0) {
+          roleIds = item.roleIds;
+        } else if (item.roleNames && item.roleNames.length > 0) {
+          const allRoles = await repo.listRoles(tx, actor.facilityId);
+          const wantedNames = item.roleNames.map((r) => r.trim().toLowerCase());
+          const matched = allRoles.filter((r) =>
+            wantedNames.includes(r.name.toLowerCase()) || wantedNames.includes(r.key.toLowerCase()),
+          );
+          roleIds = matched.map((r) => r.id);
+        }
+
+        if (roleIds.length === 0) {
+          throw new ValidationError("No valid roles assigned.");
+        }
+
+        const roles = await resolveRoles(tx, actor.facilityId, roleIds);
+
+        // Resolve category
+        let category = null;
+        if (item.categoryId) {
+          category = await repo.findCategoryById(tx, item.categoryId);
+        } else if (item.categoryName) {
+          const trimmedCat = item.categoryName.trim().toLowerCase();
+          const allCats = await repo.listCategories(tx, actor.facilityId);
+          category = allCats.find(
+            (c) => c.name.toLowerCase() === trimmedCat || c.key.toLowerCase() === trimmedCat,
+          ) ?? null;
+        }
+
+        // Staff number resolution
+        let staffNumber = item.staffNumber?.trim() || null;
+        if (!staffNumber) {
+          const allocated = await allocateStaffId(tx, actor.facilityId, now);
+          if (allocated) staffNumber = allocated;
+        } else {
+          const existingStaff = await repo.findMembershipByStaffNumber(tx, actor.facilityId, staffNumber);
+          if (existingStaff) {
+            throw new ConflictError(`Staff ID '${staffNumber}' is already allocated to another staff member.`);
+          }
+        }
+
+        let user = await repo.findUserByEmail(tx, email);
+        let createNew = false;
+        if (user === null) {
+          createNew = true;
+          user = await repo.createUser(tx, {
+            id: newId(),
+            email,
+            firstName: item.firstName,
+            lastName: item.lastName,
+            passwordHash: await hashPassword(randomToken(32)),
+            title: item.title ?? null,
+            speciality: item.speciality ?? null,
+          });
+        } else {
+          const existing = await repo.findMembership(tx, actor.facilityId, user.id);
+          if (existing !== null) {
+            throw new ConflictError("This person is already a member of this facility.");
+          }
+          const patch: Prisma.UserUpdateInput = {};
+          if (user.title === null && item.title !== undefined) patch.title = item.title;
+          if (user.speciality === null && item.speciality !== undefined) patch.speciality = item.speciality;
+          if (Object.keys(patch).length > 0) await repo.updateUser(tx, user.id, patch);
+        }
+
+        const existingMemberships = createNew ? 0 : await repo.countMembershipsForUser(tx, user.id);
+        await repo.createMembership(tx, {
+          id: newId(),
+          userId: user.id,
+          facilityId: actor.facilityId,
+          departmentId: department.id,
+          categoryId: category?.id ?? null,
+          staffNumber,
+          isDefault: existingMemberships === 0,
+        });
+        await repo.addUserRoles(tx, user.id, roles.map((role) => role.id));
+
+        await repo.invalidateInvitations(tx, user.id, now);
+        const token = randomToken();
+        await repo.createToken(tx, {
+          id: newId(),
+          userId: user.id,
+          purpose: "StaffInvitation",
+          tokenHash: tokenDigest(token),
+          expiresAt,
+          metadata: {
+            facilityId: actor.facilityId,
+            roleIds: roles.map((role) => role.id),
+            departmentId: department.id,
+            categoryId: category?.id ?? null,
+            staffNumber,
+          },
+        });
+
+        const facility = await repo.findFacilityById(tx, actor.facilityId);
+        return {
+          userId: user.id,
+          email: user.email,
+          firstName: item.firstName,
+          lastName: item.lastName,
+          token,
+          expiresAt,
+          facilityName: facility?.name ?? "your facility",
+          roleNames: roles.map((role) => role.name),
+          departmentName: department.name,
+          staffNumber,
+        };
+      });
+
+      await deliverInvitation(prepared, actor.displayName, undefined);
+
+      registeredCount++;
+      results.push({
+        index: i,
+        email,
+        name: fullName,
+        success: true,
+        userId: prepared.userId,
+        staffNumber: prepared.staffNumber,
+      });
+    } catch (err: any) {
+      failedCount++;
+      results.push({
+        index: i,
+        email,
+        name: fullName,
+        success: false,
+        error: err.message || "Failed to register user.",
+      });
+    }
+  }
+
+  await withFacility(actor.facilityId, async (tx) => {
+    await writeAudit(
+      tx,
+      {
+        action: "admin.facility_updated",
+        entityType: "facility",
+        entityId: actor.facilityId,
+        after: {
+          total: input.users.length,
+          registeredCount,
+          failedCount,
+        },
+      },
+      auditMeta(ctx),
+    );
+  });
+
+  return {
+    total: input.users.length,
+    registeredCount,
+    failedCount,
+    results,
+  };
+}
+
+/* ------------------------------------------------------------- facility settings */
+
+export async function getFacilitySettings(): Promise<FacilitySettingsWire> {
+  const actor = requireActor();
+  return withFacility(actor.facilityId, async (tx) => {
+    const facility = await repo.findFacilityWithSettings(tx, actor.facilityId);
+    if (!facility) throw new NotFoundError("Facility not found.");
+
+    const settings = (facility.settings && typeof facility.settings === "object" ? facility.settings : {}) as Record<string, any>;
+    const staffIdFormat = parseStaffIdFormat(settings);
+
+    return {
+      facility: {
+        id: facility.id,
+        name: facility.name,
+        slug: facility.slug,
+        phone: facility.phone,
+        email: facility.email,
+        timezone: facility.timezone,
+        currency: facility.currency,
+      },
+      staffIdFormat,
+      sampleStaffId: generateStaffId(staffIdFormat, staffIdFormat.nextNumber),
+    };
+  });
+}
+
+export async function updateFacilitySettings(
+  input: UpdateSettingsInput,
+  ctx: AdminRequestContext,
+): Promise<FacilitySettingsWire> {
+  const actor = requireActor();
+  assertPermission(actor.permissions, P.ADMIN_MANAGE_USERS);
+
+  return withFacility(actor.facilityId, async (tx) => {
+    const facility = await repo.findFacilityWithSettings(tx, actor.facilityId);
+    if (!facility) throw new NotFoundError("Facility not found.");
+
+    const currentSettings = (facility.settings && typeof facility.settings === "object" ? facility.settings : {}) as Record<string, any>;
+    const currentFormat = parseStaffIdFormat(currentSettings);
+
+    const updatedFormat: StaffIdFormat = {
+      enabled: input.staffIdFormat?.enabled ?? currentFormat.enabled,
+      prefix: input.staffIdFormat?.prefix !== undefined ? input.staffIdFormat.prefix.trim().toUpperCase() : currentFormat.prefix,
+      separator: input.staffIdFormat?.separator ?? currentFormat.separator,
+      includeYear: input.staffIdFormat?.includeYear ?? currentFormat.includeYear,
+      yearFormat: input.staffIdFormat?.yearFormat ?? currentFormat.yearFormat,
+      padding: input.staffIdFormat?.padding ?? currentFormat.padding,
+      nextNumber: input.staffIdFormat?.nextNumber ?? currentFormat.nextNumber,
+    };
+
+    const newSettings = {
+      ...currentSettings,
+      staffIdFormat: updatedFormat,
+    };
+
+    await repo.updateFacilitySettingsJson(tx, actor.facilityId, newSettings);
+
+    await writeAudit(
+      tx,
+      {
+        action: "admin.facility_updated",
+        entityType: "facility",
+        entityId: actor.facilityId,
+        before: currentSettings,
+        after: newSettings,
+      },
+      auditMeta(ctx),
+    );
+
+    return {
+      facility: {
+        id: facility.id,
+        name: facility.name,
+        slug: facility.slug,
+        phone: facility.phone,
+        email: facility.email,
+        timezone: facility.timezone,
+        currency: facility.currency,
+      },
+      staffIdFormat: updatedFormat,
+      sampleStaffId: generateStaffId(updatedFormat, updatedFormat.nextNumber),
+    };
+  });
 }

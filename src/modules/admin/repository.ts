@@ -492,6 +492,36 @@ export async function findFacilityById(tx: Tx, id: string) {
   return tx.facility.findUnique({ where: { id }, select: { id: true, name: true } });
 }
 
+export async function findFacilityWithSettings(tx: Tx, id: string) {
+  return tx.facility.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      name: true,
+      slug: true,
+      phone: true,
+      email: true,
+      timezone: true,
+      currency: true,
+      settings: true,
+    },
+  });
+}
+
+export async function updateFacilitySettingsJson(tx: Tx, id: string, settings: Prisma.InputJsonValue) {
+  return tx.facility.update({
+    where: { id },
+    data: { settings },
+  });
+}
+
+export async function findMembershipByStaffNumber(tx: Tx, facilityId: string, staffNumber: string) {
+  return tx.userFacility.findFirst({
+    where: { facilityId, staffNumber },
+    select: { id: true, userId: true, staffNumber: true },
+  });
+}
+
 /* -------------------------------------------------------------- admin misc */
 
 /** Revokes every live session for a user at one facility (status changes). */

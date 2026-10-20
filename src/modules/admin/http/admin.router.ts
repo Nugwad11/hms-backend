@@ -31,6 +31,7 @@ import { created, noContent, ok, sendPaginated } from "../../../http/response.js
 import * as service from "../service.js";
 import {
   assignStaffSchema,
+  bulkRegisterUsersSchema,
   categoryBodySchema,
   categoryIdParam,
   departmentBodySchema,
@@ -45,6 +46,7 @@ import {
   updateCategorySchema,
   updateDepartmentSchema,
   updateRoleSchema,
+  updateSettingsSchema,
   updateUserSchema,
   userIdParam,
 } from "../schemas.js";
@@ -80,6 +82,17 @@ export function adminRouter(): Router {
     async (req, res) => {
       const result = await service.inviteUser(inviteUserSchema.parse(req.body), facts(req));
       created(res, result, `${req.baseUrl}/users/${result.userId}`);
+    },
+  );
+
+  router.post(
+    "/users/bulk",
+    requirePermission(PERMISSIONS.ADMIN_MANAGE_USERS),
+    requireJsonBody,
+    validate({ body: bulkRegisterUsersSchema }),
+    async (req, res) => {
+      const result = await service.bulkRegisterUsers(bulkRegisterUsersSchema.parse(req.body), facts(req));
+      ok(res, result);
     },
   );
 
@@ -318,6 +331,26 @@ export function adminRouter(): Router {
     requirePermission(PERMISSIONS.ADMIN_MANAGE_ROLES),
     async (_req, res) => {
       ok(res, await service.listPermissions());
+    },
+  );
+
+  /* ------------------------------------------------------------- settings */
+
+  router.get(
+    "/settings",
+    requirePermission(PERMISSIONS.ADMIN_MANAGE_USERS),
+    async (_req, res) => {
+      ok(res, await service.getFacilitySettings());
+    },
+  );
+
+  router.patch(
+    "/settings",
+    requirePermission(PERMISSIONS.ADMIN_MANAGE_USERS),
+    requireJsonBody,
+    validate({ body: updateSettingsSchema }),
+    async (req, res) => {
+      ok(res, await service.updateFacilitySettings(updateSettingsSchema.parse(req.body), facts(req)));
     },
   );
 
