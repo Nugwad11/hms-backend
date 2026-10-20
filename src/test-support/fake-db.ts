@@ -3182,9 +3182,13 @@ export interface FakeDb {
       count(input: { where?: Row }): Promise<number>;
     };
     physiotherapySession: {
+      findFirst(input?: { where?: Row; include?: Row }): Promise<FakePhysiotherapySessionRowWithPatient | null>;
       findMany(
         input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
       ): Promise<FakePhysiotherapySessionRowWithPatient[]>;
+      create(input: { data: Row; include?: Row }): Promise<FakePhysiotherapySessionRowWithPatient>;
+      update(input: { where: Row; data: Row; include?: Row }): Promise<FakePhysiotherapySessionRowWithPatient>;
+      delete(input: { where: Row }): Promise<void>;
     };
     antenatalEnrollment: {
       findMany(
@@ -4597,6 +4601,13 @@ export function createFakeDb(): FakeDb {
         Promise.resolve(state.claims.filter((r) => matchesWhere(r, where)).length),
     },
     physiotherapySession: {
+      findFirst: ({ where = {} }: { where?: Row; include?: Row } = {}) => {
+        const withRelations = state.physiotherapySessions.map((r) =>
+          withPhysiotherapySessionPatient(r),
+        );
+        const match = withRelations.find((r) => matchesWhere(r, where));
+        return Promise.resolve(match ?? null);
+      },
       findMany: ({ where = {}, orderBy, take }) => {
         // Patient attached before matching, so the `?patient=` relation filter
         // runs as it would in SQL.
@@ -4606,6 +4617,35 @@ export function createFakeDb(): FakeDb {
         const filtered = withRelations.filter((r) => matchesWhere(r, where));
         const ordered = sortRows(filtered, orderBy) as FakePhysiotherapySessionRowWithPatient[];
         return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+      create: ({ data }: { data: Row; include?: Row }) => {
+        const row = {
+          id: typeof data["id"] === "string" ? data["id"] : "pt-new",
+          facilityId: typeof data["facilityId"] === "string" ? data["facilityId"] : "fac-1",
+          physiotherapyId: String(data["physiotherapyId"] ?? "PT/26/10/0001"),
+          patientId: String(data["patientId"] ?? "p-1"),
+          therapistId: (data["therapistId"] as string | null) ?? null,
+          bookedAt: data["bookedAt"] instanceof Date ? data["bookedAt"] : new Date(),
+          sessionsAvailable: Number(data["sessionsAvailable"] ?? 5),
+          sessionsUsed: Number(data["sessionsUsed"] ?? 0),
+          sessionNotes: Array.isArray(data["sessionNotes"]) ? data["sessionNotes"] : [],
+          dischargedAt: (data["dischargedAt"] as Date | null) ?? null,
+          outcome: (data["outcome"] as string | null) ?? null,
+          notes: (data["notes"] as string | null) ?? null,
+        } as unknown as FakePhysiotherapySessionRow;
+        state.physiotherapySessions.push(row);
+        return Promise.resolve(withPhysiotherapySessionPatient(row));
+      },
+      update: ({ where, data }: { where: Row; data: Row; include?: Row }) => {
+        const row = state.physiotherapySessions.find((candidate) => matchesWhere(candidate, where));
+        if (row === undefined) return Promise.reject(new Error("PhysiotherapySession not found"));
+        applyData(row, data);
+        return Promise.resolve(withPhysiotherapySessionPatient(row));
+      },
+      delete: ({ where }: { where: Row }) => {
+        const idx = state.physiotherapySessions.findIndex((candidate) => matchesWhere(candidate, where));
+        if (idx !== -1) state.physiotherapySessions.splice(idx, 1);
+        return Promise.resolve();
       },
     },
     antenatalEnrollment: {

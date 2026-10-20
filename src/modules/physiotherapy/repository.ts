@@ -36,6 +36,10 @@ export interface PhysiotherapySessionRow {
   physiotherapyId: string;
   bookedAt: Date;
   sessionsAvailable: number;
+  sessionsUsed?: number;
+  sessionNotes?: unknown;
+  dischargedAt?: Date | null;
+  outcome?: string | null;
   notes: string | null;
   patient: EmbeddedPatient;
 }
@@ -55,6 +59,20 @@ export function findPhysiotherapySessions(
   return tx.physiotherapySession.findMany({
     where,
     orderBy: [{ physiotherapyId: "asc" }, { id: "asc" }],
+    include: physiotherapySessionInclude,
+  });
+}
+
+export function findPhysiotherapySessionByRef(
+  tx: Tx,
+  facilityId: string,
+  idOrBusinessId: string,
+): Promise<PhysiotherapySessionRow | null> {
+  const isPtId = /^PT\/\d{2}\/\d{2}\/\d{4}$/.test(idOrBusinessId);
+  return tx.physiotherapySession.findFirst({
+    where: isPtId
+      ? { facilityId, physiotherapyId: idOrBusinessId }
+      : { facilityId, id: idOrBusinessId },
     include: physiotherapySessionInclude,
   });
 }
@@ -81,4 +99,25 @@ export function createPhysiotherapySessionRow(
     data,
     include: physiotherapySessionInclude,
   });
+}
+
+export function updatePhysiotherapySessionRow(
+  tx: Tx,
+  id: string,
+  data: Prisma.PhysiotherapySessionUncheckedUpdateInput,
+): Promise<PhysiotherapySessionRow> {
+  return tx.physiotherapySession.update({
+    where: { id },
+    data,
+    include: physiotherapySessionInclude,
+  });
+}
+
+export function deletePhysiotherapySessionRow(
+  tx: Tx,
+  id: string,
+): Promise<void> {
+  return tx.physiotherapySession.delete({
+    where: { id },
+  }).then(() => undefined);
 }

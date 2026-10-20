@@ -21,9 +21,18 @@ import { Router } from "express";
 import { PERMISSIONS } from "../../config/constants.js";
 import { requirePermission } from "../../http/middleware/require-permission.js";
 import { validate } from "../../http/middleware/validate.js";
-import { created, ok } from "../../http/response.js";
-import { createPhysiotherapySession, listPhysiotherapySessions } from "./service.js";
-import { createPhysiotherapySessionSchema, physiotherapyQuerySchema } from "./schemas.js";
+import { created, noContent, ok } from "../../http/response.js";
+import {
+  createPhysiotherapySession,
+  deletePhysiotherapySession,
+  listPhysiotherapySessions,
+  updatePhysiotherapySession,
+} from "./service.js";
+import {
+  createPhysiotherapySessionSchema,
+  physiotherapyQuerySchema,
+  updatePhysiotherapySessionSchema,
+} from "./schemas.js";
 
 /** `GET /api/v1/physiotherapy` — optional `?patient=` (EMR id or patient UUID). */
 export function physiotherapyRouter(): Router {
@@ -43,6 +52,23 @@ export function physiotherapyRouter(): Router {
     async (req, res) => {
       const session = await createPhysiotherapySession(createPhysiotherapySessionSchema.parse(req.body));
       created(res, session, `${req.baseUrl}/${session.id}`);
+    },
+  );
+  router.patch(
+    "/:id",
+    requirePermission(PERMISSIONS.PHYSIOTHERAPY_WRITE),
+    validate({ body: updatePhysiotherapySessionSchema }),
+    async (req, res) => {
+      const updated = await updatePhysiotherapySession(req.params.id, updatePhysiotherapySessionSchema.parse(req.body));
+      ok(res, updated);
+    },
+  );
+  router.delete(
+    "/:id",
+    requirePermission(PERMISSIONS.PHYSIOTHERAPY_WRITE),
+    async (req, res) => {
+      await deletePhysiotherapySession(req.params.id);
+      noContent(res);
     },
   );
   return router;

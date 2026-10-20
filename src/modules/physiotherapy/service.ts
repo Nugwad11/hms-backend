@@ -25,14 +25,18 @@ import { NotFoundError } from "../../platform/errors/index.js";
 import { writeAudit } from "../../platform/audit/writer.js";
 import {
   createPhysiotherapySessionRow,
+  deletePhysiotherapySessionRow,
   findPatientByEmrOrId,
+  findPhysiotherapySessionByRef,
   findPhysiotherapySessions,
+  updatePhysiotherapySessionRow,
   type PhysiotherapySessionRow,
 } from "./repository.js";
 import type {
   CreatePhysiotherapySessionInput,
   PhysiotherapyQuery,
   PhysiotherapySessionWire,
+  UpdatePhysiotherapySessionInput,
 } from "./schemas.js";
 
 /** Patient EMR ids are `EMR/YY/MM/NNNN` — matches `patientEmrIdSchema`. */
@@ -61,7 +65,13 @@ function toPhysiotherapyWire(row: PhysiotherapySessionRow): PhysiotherapySession
     patientName: `${row.patient.firstName} ${row.patient.lastName}`,
     bookedAt: row.bookedAt.toISOString(),
     sessionsAvailable: row.sessionsAvailable,
+    ...(row.sessionsUsed ? { sessionsUsed: row.sessionsUsed } : {}),
+    ...(row.dischargedAt ? { dischargedAt: row.dischargedAt.toISOString() } : {}),
+    ...(row.outcome ? { outcome: row.outcome } : {}),
     ...(row.notes === null ? {} : { notes: row.notes }),
+    ...(row.sessionNotes && Array.isArray(row.sessionNotes) && row.sessionNotes.length > 0
+      ? { sessionNotes: row.sessionNotes as PhysiotherapySessionWire["sessionNotes"] }
+      : {}),
   };
 }
 
@@ -114,6 +124,93 @@ export function createPhysiotherapySession(
       });
 
       return toPhysiotherapyWire(row);
+    },
+    { facilityId },
+  );
+}
+
+export function updatePhysiotherapySession(
+  idOrBusinessId: string,
+  input: UpdatePhysiotherapySessionInput,
+): Promise<PhysiotherapySessionWire> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const existing = await findPhysiotherapySessionByRef(tx, facilityId, idOrBusinessId);
+      if (!existing) throw new NotFoundError("PhysiotherapySession", idOrBusinessId);
+
+      let sessionsAvailable = existing.sessionsAvailable;
+      let sessionsUsed = existing.sessionsUsed ?? 0;
+      let dischargedAt = existing.dischargedAt ?? null;
+      let outcome = existing.outcome ?? null;
+      let notes = existing.notes;
+      const sessionNotes = Array.isArray(existing.sessionNotes) ? [...existing.sessionNotes] : [];
+
+      if (input.sessionsAvailable !== undefined) {
+        sessionsAvailable = input.sessionsAvailable;
+      }
+      if (input.addSessions) {
+        sessionsAvailable += input.addSessions;
+      }
+      if (input.deductSession) {
+        if (sessionsAvailable > 0) {
+          sessionsAvailable -= 1;
+        }
+        sessionsUsed += 1;
+      }
+      if (input.notes !== undefined) {
+        notes = input.notes;
+      }
+      if (input.discharge) {
+        sessionsAvailable = 0;
+        dischargedAt = new Date();
+        outcome = "Discharged with home programme";
+      }
+      if (input.sessionNote) {
+        sessionNotes.push({
+          at: new Date().toISOString(),
+          note: input.sessionNote,
+        });
+      }
+
+      const updated = await updatePhysiotherapySessionRow(tx, existing.id, {
+        sessionsAvailable,
+        sessionsUsed,
+        dischargedAt,
+        outcome,
+        notes,
+        sessionNotes: sessionNotes as any,
+      });
+
+      await writeAudit(tx, {
+        action: "physiotherapy.session_updated",
+        entityType: "physiotherapy_session",
+        entityId: existing.id,
+        businessId: existing.physiotherapyId,
+        after: { sessionsAvailable, sessionsUsed, outcome },
+      });
+
+      return toPhysiotherapyWire(updated);
+    },
+    { facilityId },
+  );
+}
+
+export function deletePhysiotherapySession(idOrBusinessId: string): Promise<void> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const existing = await findPhysiotherapySessionByRef(tx, facilityId, idOrBusinessId);
+      if (!existing) throw new NotFoundError("PhysiotherapySession", idOrBusinessId);
+
+      await deletePhysiotherapySessionRow(tx, existing.id);
+
+      await writeAudit(tx, {
+        action: "physiotherapy.session_deleted",
+        entityType: "physiotherapy_session",
+        entityId: existing.id,
+        businessId: existing.physiotherapyId,
+      });
     },
     { facilityId },
   );

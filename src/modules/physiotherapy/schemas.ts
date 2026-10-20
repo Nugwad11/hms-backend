@@ -42,8 +42,12 @@ export interface PhysiotherapySessionWire {
   patientName: string;
   bookedAt: string;
   sessionsAvailable: number;
+  sessionsUsed?: number;
+  dischargedAt?: string;
+  outcome?: string;
   /** Omitted when the session carries no note — `?:` means absent, not null. */
   notes?: string;
+  sessionNotes?: Array<{ at: string; note: string; author?: string }>;
 }
 
 export const createPhysiotherapySessionSchema = z.object({
@@ -52,4 +56,14 @@ export const createPhysiotherapySessionSchema = z.object({
   sessionsAvailable: z.coerce.number().int().min(1).default(5),
   notes: z.string().trim().optional(),
 });
-export type CreatePhysiotherapySessionInput = z.infer<typeof createPhysiotherapySessionSchema>;
+export type CreatePhysiotherapySessionInput = z.infer<typeof createPhysiotherapySessionSchema>;
+
+export const updatePhysiotherapySessionSchema = z.object({
+  sessionsAvailable: z.coerce.number().int().min(0).optional(),
+  deductSession: z.boolean().optional(),
+  addSessions: z.coerce.number().int().min(1).optional(),
+  discharge: z.boolean().optional(),
+  notes: z.string().trim().optional(),
+  sessionNote: z.string().trim().optional(),
+});
+export type UpdatePhysiotherapySessionInput = z.infer<typeof updatePhysiotherapySessionSchema>;

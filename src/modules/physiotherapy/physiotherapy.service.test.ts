@@ -13,7 +13,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as PrismaModule from "../../platform/db/prisma.js";
 import { runWithContext } from "../../platform/db/request-context.js";
-import { listPhysiotherapySessions } from "./service.js";
+import {
+  createPhysiotherapySession,
+  deletePhysiotherapySession,
+  listPhysiotherapySessions,
+  updatePhysiotherapySession,
+} from "./service.js";
 import { db, fakePatient, fakePhysiotherapySession } from "../../test-support/fake-db.js";
 
 vi.mock("../../platform/db/prisma.js", async (importOriginal) => {
@@ -139,5 +144,78 @@ describe("listPhysiotherapySessions", () => {
     const rows = await inFacility(() => listPhysiotherapySessions({}));
 
     expect(rows.map((r) => r.id)).toEqual(["PT/16/05/0001"]);
+  });
+});
+
+/* ------------------------------------------------ physiotherapy mutations */
+
+describe("physiotherapy mutations", () => {
+  it("registers a new physiotherapy session plan for a patient", async () => {
+    seedPhysio();
+
+    const created = await inFacility(() =>
+      createPhysiotherapySession({
+        patient: "EMR/16/05/0001",
+        sessionsAvailable: 8,
+        notes: "Gait retraining following ankle fracture.",
+      }),
+    );
+
+    expect(created.patientEmrId).toBe("EMR/16/05/0001");
+    expect(created.sessionsAvailable).toBe(8);
+    expect(created.notes).toBe("Gait retraining following ankle fracture.");
+    expect(created.id).toMatch(/^PT\/\d{2}\/\d{2}\/\d{4}$/);
+  });
+
+  it("records a session attendance (deducts available session and increments used)", async () => {
+    seedPhysio();
+    db.state.physiotherapySessions.push(fakePhysiotherapySession({ physiotherapyId: "PT/16/05/0001", sessionsAvailable: 5 }));
+
+    const updated = await inFacility(() =>
+      updatePhysiotherapySession("PT/16/05/0001", {
+        deductSession: true,
+        sessionNote: "Session completed: Range of motion exercises.",
+      }),
+    );
+
+    expect(updated.sessionsAvailable).toBe(4);
+    expect(updated.sessionsUsed).toBe(1);
+  });
+
+  it("tops up / adds sessions to a physiotherapy plan", async () => {
+    seedPhysio();
+    db.state.physiotherapySessions.push(fakePhysiotherapySession({ physiotherapyId: "PT/16/05/0001", sessionsAvailable: 2 }));
+
+    const updated = await inFacility(() =>
+      updatePhysiotherapySession("PT/16/05/0001", {
+        addSessions: 4,
+      }),
+    );
+
+    expect(updated.sessionsAvailable).toBe(6);
+  });
+
+  it("discharges a patient with home programme (zeros sessions available)", async () => {
+    seedPhysio();
+    db.state.physiotherapySessions.push(fakePhysiotherapySession({ physiotherapyId: "PT/16/05/0001", sessionsAvailable: 3 }));
+
+    const updated = await inFacility(() =>
+      updatePhysiotherapySession("PT/16/05/0001", {
+        discharge: true,
+      }),
+    );
+
+    expect(updated.sessionsAvailable).toBe(0);
+    expect(updated.outcome).toBe("Discharged with home programme");
+    expect(updated.dischargedAt).toBeDefined();
+  });
+
+  it("deletes a physiotherapy registration", async () => {
+    seedPhysio();
+    db.state.physiotherapySessions.push(fakePhysiotherapySession({ physiotherapyId: "PT/16/05/0001" }));
+
+    await inFacility(() => deletePhysiotherapySession("PT/16/05/0001"));
+    const exists = db.state.physiotherapySessions.some((s) => s.physiotherapyId === "PT/16/05/0001");
+    expect(exists).toBe(false);
   });
 });
