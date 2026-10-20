@@ -59,6 +59,9 @@ import {
 import * as repo from "./repository.js";
 import type {
   AcceptInvitationInput,
+  BulkCreateDepartmentsInput,
+  BulkCreateDepartmentsResultWire,
+  BulkDepartmentRowResult,
   BulkRegisterUsersInput,
   BulkRegisterUsersResultWire,
   BulkUserRowResult,
@@ -873,6 +876,80 @@ export async function createDepartment(
     );
     return toDepartmentWire(row, 0);
   });
+}
+
+export async function bulkCreateDepartments(
+  input: BulkCreateDepartmentsInput,
+  ctx: AdminRequestContext,
+): Promise<BulkCreateDepartmentsResultWire> {
+  const actor = requireActor();
+  assertPermission(actor.permissions, P.ADMIN_MANAGE_USERS);
+
+  const results: BulkDepartmentRowResult[] = [];
+  let createdCount = 0;
+  let failedCount = 0;
+
+  for (let i = 0; i < input.departments.length; i++) {
+    const item = input.departments[i]!;
+    const name = item.name.trim();
+
+    try {
+      const createdDept = await withFacility(actor.facilityId, async (tx) => {
+        const clash = await repo.findDepartmentByName(tx, actor.facilityId, name);
+        if (clash !== null) {
+          throw new ConflictError(`A department with name "${name}" already exists.`);
+        }
+
+        const row = await repo.createDepartment(tx, {
+          id: newId(),
+          facilityId: actor.facilityId,
+          name,
+          code: item.code?.trim() || null,
+          description: item.description?.trim() || null,
+          active: item.active !== false,
+          sortOrder: item.sortOrder ?? 0,
+        });
+
+        await writeAudit(
+          tx,
+          {
+            action: "admin.department_created",
+            entityType: "department",
+            entityId: row.id,
+            after: { name: row.name, code: row.code },
+          },
+          auditMeta(ctx),
+        );
+
+        return row;
+      });
+
+      createdCount++;
+      results.push({
+        index: i,
+        name: createdDept.name,
+        code: createdDept.code,
+        success: true,
+        departmentId: createdDept.id,
+      });
+    } catch (err: any) {
+      failedCount++;
+      results.push({
+        index: i,
+        name,
+        code: item.code,
+        success: false,
+        error: err.message || "Failed to create department.",
+      });
+    }
+  }
+
+  return {
+    total: input.departments.length,
+    createdCount,
+    failedCount,
+    results,
+  };
 }
 
 export async function updateDepartment(

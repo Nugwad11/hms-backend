@@ -147,6 +147,44 @@ export const assignStaffSchema = z
 
 export type AssignStaffInput = z.infer<typeof assignStaffSchema>;
 
+/* -------------------------------------------------------- bulk departments */
+
+export const bulkDepartmentItemSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    code: z.string().trim().max(16).nullable().optional(),
+    description: z.string().trim().max(500).nullable().optional(),
+    active: z.boolean().optional(),
+    sortOrder: z.coerce.number().int().min(0).max(100_000).optional(),
+  })
+  .strict();
+
+export type BulkDepartmentItem = z.infer<typeof bulkDepartmentItemSchema>;
+
+export const bulkCreateDepartmentsSchema = z
+  .object({
+    departments: z.array(bulkDepartmentItemSchema).min(1).max(500),
+  })
+  .strict();
+
+export type BulkCreateDepartmentsInput = z.infer<typeof bulkCreateDepartmentsSchema>;
+
+export interface BulkDepartmentRowResult {
+  index: number;
+  name: string;
+  code?: string | null | undefined;
+  success: boolean;
+  departmentId?: string;
+  error?: string;
+}
+
+export interface BulkCreateDepartmentsResultWire {
+  total: number;
+  createdCount: number;
+  failedCount: number;
+  results: BulkDepartmentRowResult[];
+}
+
 /* ----------------------------------------------------------- categories */
 
 /** `key` is optional on create; the service derives one from `name` if absent. */

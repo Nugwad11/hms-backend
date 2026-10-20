@@ -31,6 +31,7 @@ import { created, noContent, ok, sendPaginated } from "../../../http/response.js
 import * as service from "../service.js";
 import {
   assignStaffSchema,
+  bulkCreateDepartmentsSchema,
   bulkRegisterUsersSchema,
   categoryBodySchema,
   categoryIdParam,
@@ -158,6 +159,17 @@ export function adminRouter(): Router {
     async (req, res) => {
       const result = await service.createDepartment(departmentBodySchema.parse(req.body), facts(req));
       created(res, result, `${req.baseUrl}/departments/${result.id}`);
+    },
+  );
+
+  router.post(
+    "/departments/bulk",
+    requirePermission(PERMISSIONS.ADMIN_MANAGE_USERS),
+    requireJsonBody,
+    validate({ body: bulkCreateDepartmentsSchema }),
+    async (req, res) => {
+      const result = await service.bulkCreateDepartments(bulkCreateDepartmentsSchema.parse(req.body), facts(req));
+      ok(res, result);
     },
   );
 

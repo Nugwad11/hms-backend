@@ -100,3 +100,28 @@ describe("Staff ID generator", () => {
     });
   });
 });
+
+describe("Bulk department schema validation", () => {
+  it("validates valid department rows", async () => {
+    const { bulkCreateDepartmentsSchema } = await import("./schemas.js");
+    const parsed = bulkCreateDepartmentsSchema.parse({
+      departments: [
+        { name: "Emergency", code: "EMERG", description: "ER Unit", active: true, sortOrder: 1 },
+        { name: "Pediatrics", code: "PED" },
+      ],
+    });
+
+    expect(parsed.departments).toHaveLength(2);
+    expect(parsed.departments[0]?.name).toBe("Emergency");
+    expect(parsed.departments[1]?.name).toBe("Pediatrics");
+  });
+
+  it("rejects empty names in department bulk upload", async () => {
+    const { bulkCreateDepartmentsSchema } = await import("./schemas.js");
+    expect(() =>
+      bulkCreateDepartmentsSchema.parse({
+        departments: [{ name: "" }],
+      }),
+    ).toThrow();
+  });
+});
