@@ -29,6 +29,14 @@ import { currentContext } from "../../../http/middleware/request-context.js";
 import { validate } from "../../../http/middleware/validate.js";
 import { created, noContent, ok, sendPaginated } from "../../../http/response.js";
 import * as service from "../service.js";
+import * as shiftsService from "../shifts.service.js";
+import {
+  createShiftSchema,
+  listShiftsQuerySchema,
+  onDutyQuerySchema,
+  shiftIdParam,
+  updateShiftSchema,
+} from "../shifts.schemas.js";
 import {
   assignStaffSchema,
   bulkCreateDepartmentsSchema,
@@ -363,6 +371,68 @@ export function adminRouter(): Router {
     validate({ body: updateSettingsSchema }),
     async (req, res) => {
       ok(res, await service.updateFacilitySettings(updateSettingsSchema.parse(req.body), facts(req)));
+    },
+  );
+
+  /* ------------------------------------------------------------- staff shifts */
+
+  router.get(
+    "/shifts",
+    requirePermission(PERMISSIONS.ADMIN_MANAGE_USERS),
+    validate({ query: listShiftsQuerySchema }),
+    async (req, res) => {
+      ok(res, await shiftsService.listShifts(listShiftsQuerySchema.parse(req.query)));
+    },
+  );
+
+  router.post(
+    "/shifts",
+    requirePermission(PERMISSIONS.ADMIN_MANAGE_USERS),
+    requireJsonBody,
+    validate({ body: createShiftSchema }),
+    async (req, res) => {
+      created(res, await shiftsService.createShift(createShiftSchema.parse(req.body), facts(req)));
+    },
+  );
+
+  router.patch(
+    "/shifts/:id",
+    requirePermission(PERMISSIONS.ADMIN_MANAGE_USERS),
+    requireJsonBody,
+    validate({ params: shiftIdParam, body: updateShiftSchema }),
+    async (req, res) => {
+      const { id } = shiftIdParam.parse(req.params);
+      ok(res, await shiftsService.updateShift(id, updateShiftSchema.parse(req.body), facts(req)));
+    },
+  );
+
+  router.delete(
+    "/shifts/:id",
+    requirePermission(PERMISSIONS.ADMIN_MANAGE_USERS),
+    validate({ params: shiftIdParam }),
+    async (req, res) => {
+      const { id } = shiftIdParam.parse(req.params);
+      await shiftsService.deleteShift(id, facts(req));
+      noContent(res);
+    },
+  );
+
+  /**
+   * Cross-module interaction: query on-duty staff.
+   * Accessible by Scheduling, Encounters, Inpatient, and Admin coordinators.
+   */
+  router.get(
+    "/shifts/on-duty",
+    requireAnyPermission(
+      PERMISSIONS.ADMIN_MANAGE_USERS,
+      PERMISSIONS.SCHEDULING_READ,
+      PERMISSIONS.ENCOUNTERS_READ,
+      PERMISSIONS.INPATIENT_READ,
+      PERMISSIONS.DASHBOARD_READ,
+    ),
+    validate({ query: onDutyQuerySchema }),
+    async (req, res) => {
+      ok(res, await shiftsService.listOnDutyStaff(onDutyQuerySchema.parse(req.query)));
     },
   );
 

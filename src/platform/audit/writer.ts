@@ -149,7 +149,15 @@ export type AuditAction =
   | "referrals.imported"
   | "files.uploaded"
   | "files.viewed"
-  | "files.deleted";
+  | "files.deleted"
+  | "admin.shift_created"
+  | "admin.shift_updated"
+  | "admin.shift_deleted"
+  | "blood_bank.unit_registered"
+  | "blood_bank.unit_updated"
+  | "blood_bank.request_created"
+  | "blood_bank.request_updated"
+  | "blood_bank.unit_issued";
 
 export interface AuditEntry {
   action: AuditAction;

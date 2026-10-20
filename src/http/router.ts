@@ -82,6 +82,7 @@ import {
   resourcesRouter,
 } from "../modules/directory/directory.module.js";
 import { laboratoryRouter } from "../modules/laboratory/laboratory.module.js";
+import { bloodBankRouter } from "../modules/blood-bank/blood-bank.module.js";
 import { imagingRouter } from "../modules/imaging/imaging.module.js";
 import { drugsRouter, prescriptionsRouter } from "../modules/pharmacy/pharmacy.module.js";
 import { proceduresRouter } from "../modules/procedures/procedures.module.js";
@@ -207,6 +208,7 @@ export function rootRouter(): Router {
   // Laboratory + imaging read surfaces (tasks 7.7 / 7.8) — one path each,
   // `lab:read` / `imaging:read`, plain `{ data }` lists keyed by `?patient=`.
   mount(authenticated, "/lab-requests", laboratoryRouter());
+  mount(authenticated, "/blood-bank", bloodBankRouter());
   mount(authenticated, "/imaging-requests", imagingRouter());
   // Pharmacy's read surface (task 7.9) — `/prescriptions` plus the `/drugs`
   // catalogue (co-mounted above with directory's `/drugs/batches`), both

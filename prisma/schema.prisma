@@ -122,6 +122,9 @@ model Facility {
   inventorySuppliers   InventorySupplier[]
   inventoryStockMoves  InventoryStockMove[]
   inventoryStockLevels InventoryStockLevel[]
+  staffShifts          StaffShift[]
+  bloodUnits           BloodUnit[]
+  transfusionRequests  TransfusionRequest[]
 
   @@map("facilities")
 }
@@ -183,6 +186,8 @@ model User {
   antenatalAsObstetrician AntenatalEnrollment[]
   drugStockMoves          DrugStockMove[]
   paymentsReceived        Payment[]
+  staffShifts             StaffShift[]
+  transfusionRequests     TransfusionRequest[]
 
   @@map("users")
 }
@@ -230,8 +235,10 @@ model Department {
   createdAt   DateTime @default(now()) @db.Timestamptz(6)
   updatedAt   DateTime @updatedAt @db.Timestamptz(6)
 
-  facility       Facility       @relation(fields: [facilityId], references: [id], onDelete: Cascade)
-  userFacilities UserFacility[]
+  facility            Facility             @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  userFacilities      UserFacility[]
+  staffShifts         StaffShift[]
+  transfusionRequests TransfusionRequest[]
 
   @@unique([facilityId, name])
   @@index([facilityId, active, sortOrder])
@@ -595,6 +602,8 @@ model Patient {
   payments               Payment[]
   writeOffs              WriteOff[]
   referrals              Referral[]
+  reservedBloodUnits     BloodUnit[]
+  transfusionRequests    TransfusionRequest[]
 
   @@unique([facilityId, emrId])
   @@index([facilityId, lastName, firstName])
@@ -895,8 +904,9 @@ model Encounter {
   allergiesChecked Boolean            @default(false)
   labRequests      LabRequest[]
   imagingRequests  ImagingRequest[]
-  prescriptions    Prescription[]
-  procedures       ProcedureRequest[]
+  prescriptions       Prescription[]
+  procedures          ProcedureRequest[]
+  transfusionRequests TransfusionRequest[]
 
   @@unique([facilityId, encounterId])
   @@index([facilityId, scheduledAt])
@@ -1064,8 +1074,9 @@ model Admission {
   clinicalTasks ClinicalTask[]
   vitals        VitalReading[]
   marEntries    MarEntry[]
-  fluidEntries  FluidEntry[]
-  dailyCharges  DailyBedCharge[]
+  fluidEntries        FluidEntry[]
+  dailyCharges        DailyBedCharge[]
+  transfusionRequests TransfusionRequest[]
 
   @@unique([facilityId, admissionId])
   @@index([facilityId, patientId, admittedAt])
@@ -1774,9 +1785,10 @@ model ProcedureRequest {
   notes            ProcedureNote[]
   checklistItems   ProcedureChecklistItem[]
   attachments      Attachment[]
-  billLine         BillLine?                @relation(fields: [billLineId], references: [id], onDelete: SetNull)
+  billLine            BillLine?                @relation(fields: [billLineId], references: [id], onDelete: SetNull)
   /// Theatre time reserved for this procedure.
-  resourceBookings ResourceBooking[]
+  resourceBookings    ResourceBooking[]
+  transfusionRequests TransfusionRequest[]
 
   @@unique([facilityId, procedureId])
   @@index([facilityId, status, requestedAt])
@@ -2765,3 +2777,103 @@ enum JobName {
   PlatformOutboxDispatch
   PlatformSessionSweep
 }
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Staff Shifts & Rosters
+// ───────────────────────────────────────────────────────────────────────────
+
+model StaffShift {
+  id           String     @id @db.Uuid
+  facilityId   String     @db.Uuid
+  userId       String     @db.Uuid
+  departmentId String     @db.Uuid
+  date         DateTime   @db.Date
+  /// "morning" | "afternoon" | "night" | "oncall"
+  shiftType    String
+  startTime    String
+  endTime      String
+  station      String
+  /// "scheduled" | "on_duty" | "completed" | "swapped" | "cancelled"
+  status       String     @default("scheduled")
+  notes        String?
+  createdAt    DateTime   @default(now()) @db.Timestamptz(6)
+  updatedAt    DateTime   @updatedAt @db.Timestamptz(6)
+
+  facility   Facility   @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  department Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+
+  @@index([facilityId, date])
+  @@index([facilityId, departmentId, date])
+  @@index([facilityId, userId, date])
+  @@map("staff_shifts")
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+//  Blood Bank & Transfusion Services
+// ───────────────────────────────────────────────────────────────────────────
+
+model BloodUnit {
+  id                   String              @id @db.Uuid
+  facilityId           String              @db.Uuid
+  bagId                String
+  bloodGroup           String
+  component            String
+  volumeMl             Int                 @default(450)
+  collectionDate       DateTime            @db.Date
+  expiryDate           DateTime            @db.Date
+  storageLocation      String
+  screeningStatus      String              @default("Cleared")
+  status               String              @default("available")
+  donorCode            String?
+  reservedForPatientId String?             @db.Uuid
+  transfusionRequestId String?             @db.Uuid
+  createdAt            DateTime            @default(now()) @db.Timestamptz(6)
+  updatedAt            DateTime            @updatedAt @db.Timestamptz(6)
+
+  facility           Facility            @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  reservedForPatient Patient?            @relation(fields: [reservedForPatientId], references: [id], onDelete: SetNull)
+  transfusionRequest TransfusionRequest? @relation(fields: [transfusionRequestId], references: [id], onDelete: SetNull)
+
+  @@unique([facilityId, bagId])
+  @@index([facilityId, bloodGroup, status])
+  @@index([facilityId, status])
+  @@index([facilityId, transfusionRequestId])
+  @@map("blood_units")
+}
+
+model TransfusionRequest {
+  id                 String            @id @db.Uuid
+  facilityId         String            @db.Uuid
+  patientId          String            @db.Uuid
+  encounterId        String?           @db.Uuid
+  admissionId        String?           @db.Uuid
+  procedureRequestId String?           @db.Uuid
+  bloodGroup         String
+  component          String
+  unitsRequested     Int               @default(1)
+  unitsIssued        Int               @default(0)
+  priority           String            @default("Routine")
+  reason             String?
+  requestingDoctorId String?           @db.Uuid
+  departmentId       String?           @db.Uuid
+  crossMatchStatus   String            @default("Cross-Matching")
+  status             String            @default("pending")
+  createdAt          DateTime          @default(now()) @db.Timestamptz(6)
+  updatedAt          DateTime          @updatedAt @db.Timestamptz(6)
+
+  facility         Facility          @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  patient          Patient           @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  encounter        Encounter?        @relation(fields: [encounterId], references: [id], onDelete: SetNull)
+  admission        Admission?        @relation(fields: [admissionId], references: [id], onDelete: SetNull)
+  procedureRequest ProcedureRequest? @relation(fields: [procedureRequestId], references: [id], onDelete: SetNull)
+  requestingDoctor User?             @relation(fields: [requestingDoctorId], references: [id], onDelete: SetNull)
+  department       Department?       @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  units            BloodUnit[]
+
+  @@index([facilityId, status])
+  @@index([facilityId, patientId])
+  @@index([facilityId, crossMatchStatus])
+  @@map("transfusion_requests")
+}
+
