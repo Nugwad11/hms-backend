@@ -3069,9 +3069,13 @@ export interface FakeDb {
       ): Promise<FakeVitalReadingRowWithPatient[]>;
     };
     clinicalTask: {
+      findFirst(input?: { where?: Row; include?: Row }): Promise<FakeClinicalTaskRowWithPatient | null>;
       findMany(
         input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
       ): Promise<FakeClinicalTaskRowWithPatient[]>;
+      create(input: { data: Row; include?: Row }): Promise<FakeClinicalTaskRowWithPatient>;
+      update(input: { where: Row; data: Row; include?: Row }): Promise<FakeClinicalTaskRowWithPatient>;
+      delete(input: { where: Row }): Promise<void>;
       count(input: { where?: Row }): Promise<number>;
     };
     marEntry: {
@@ -4147,6 +4151,13 @@ export function createFakeDb(): FakeDb {
       },
     },
     clinicalTask: {
+      findFirst: ({ where = {} }: { where?: Row; include?: Row } = {}) => {
+        const withRelations = state.clinicalTasks.map((t) =>
+          withRequiredPatient(t, `clinical task ${t.id}`),
+        );
+        const match = withRelations.find((t) => matchesWhere(t, where));
+        return Promise.resolve(match ?? null);
+      },
       findMany: ({ where = {}, orderBy, take }) => {
         const withRelations = state.clinicalTasks.map((t) =>
           withRequiredPatient(t, `clinical task ${t.id}`),
@@ -4154,6 +4165,40 @@ export function createFakeDb(): FakeDb {
         const filtered = withRelations.filter((t) => matchesWhere(t, where));
         const ordered = sortRows(filtered, orderBy) as FakeClinicalTaskRowWithPatient[];
         return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+      create: ({ data }: { data: Row; include?: Row }) => {
+        const row = {
+          id: typeof data["id"] === "string" ? data["id"] : "ct-new",
+          facilityId: typeof data["facilityId"] === "string" ? data["facilityId"] : "fac-1",
+          patientId: typeof data["patientId"] === "string" ? data["patientId"] : "p-1",
+          admissionId: (data["admissionId"] as string | null) ?? null,
+          category: String(data["category"] ?? "Blood pressure"),
+          taskCount: Number(data["taskCount"] ?? 4),
+          interval: String(data["interval"] ?? "4 hourly"),
+          intervalMinutes: Number(data["intervalMinutes"] ?? 240),
+          startsAt: data["startsAt"] instanceof Date ? data["startsAt"] : new Date(),
+          completedCount: Number(data["completedCount"] ?? 0),
+          lastReading: (data["lastReading"] as string | null) ?? null,
+          lastCompletedAt: (data["lastCompletedAt"] as Date | null) ?? null,
+          status: String(data["status"] ?? "Due"),
+          dueTimes: [],
+          assignedToId: null,
+          completedById: null,
+          completedAt: (data["completedAt"] as Date | null) ?? null,
+        } as unknown as FakeClinicalTaskRow;
+        state.clinicalTasks.push(row);
+        return Promise.resolve(withRequiredPatient(row, `clinical task ${row.id}`));
+      },
+      update: ({ where, data }: { where: Row; data: Row; include?: Row }) => {
+        const row = state.clinicalTasks.find((candidate) => matchesWhere(candidate, where));
+        if (row === undefined) return Promise.reject(new Error("ClinicalTask not found"));
+        applyData(row, data);
+        return Promise.resolve(withRequiredPatient(row, `clinical task ${row.id}`));
+      },
+      delete: ({ where }: { where: Row }) => {
+        const idx = state.clinicalTasks.findIndex((candidate) => matchesWhere(candidate, where));
+        if (idx !== -1) state.clinicalTasks.splice(idx, 1);
+        return Promise.resolve();
       },
       count: ({ where = {} }) =>
         Promise.resolve(state.clinicalTasks.filter((t) => matchesWhere(t, where)).length),

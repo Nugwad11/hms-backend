@@ -185,6 +185,14 @@ export const createClinicalTaskSchema = z.object({
 });
 export type CreateClinicalTaskInput = z.infer<typeof createClinicalTaskSchema>;
 
+export const updateClinicalTaskSchema = z.object({
+  status: z.enum(["Due", "Overdue", "Completed"]).optional(),
+  completedCount: z.coerce.number().int().min(0).optional(),
+  incrementCompleted: z.boolean().optional(),
+  lastReading: z.string().trim().optional(),
+});
+export type UpdateClinicalTaskInput = z.infer<typeof updateClinicalTaskSchema>;
+
 export const createSpecialEventSchema = z.object({
   patient: z.union([patientEmrIdSchema, z.uuid()]).optional(),
   title: z.string().trim().min(1).max(200),

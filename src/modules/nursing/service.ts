@@ -68,6 +68,7 @@ import type {
   MarEntryWire,
   NursingListQuery,
   SpecialEventWire,
+  UpdateClinicalTaskInput,
   VitalReadingWire,
 } from "./schemas.js";
 
@@ -298,6 +299,75 @@ export function createClinicalTask(input: CreateClinicalTaskInput): Promise<Clin
       });
 
       return toClinicalTaskWire(row);
+    },
+    { facilityId },
+  );
+}
+
+export function updateClinicalTask(
+  id: string,
+  input: UpdateClinicalTaskInput,
+): Promise<ClinicalTaskWire> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const existing = await tx.clinicalTask.findFirst({
+        where: { id, facilityId },
+        include: { patient: { select: { emrId: true, firstName: true, lastName: true } } },
+      });
+      if (!existing) throw new NotFoundError("ClinicalTask", id);
+
+      let completedCount = input.completedCount ?? existing.completedCount;
+      if (input.incrementCompleted) {
+        completedCount = existing.completedCount + 1;
+      }
+      let status = input.status ?? existing.status;
+      if (completedCount >= existing.taskCount && !input.status) {
+        status = "Completed";
+      }
+
+      const now = new Date();
+      const updated = await tx.clinicalTask.update({
+        where: { id },
+        data: {
+          completedCount,
+          lastReading: input.lastReading !== undefined ? input.lastReading : existing.lastReading,
+          lastCompletedAt: input.incrementCompleted || input.lastReading ? now : existing.lastCompletedAt,
+          status,
+          completedAt: status === "Completed" ? (existing.completedAt ?? now) : null,
+        },
+        include: { patient: { select: { emrId: true, firstName: true, lastName: true } } },
+      });
+
+      await writeAudit(tx, {
+        action: "nursing.task_updated",
+        entityType: "clinical_task",
+        entityId: id,
+        businessId: existing.patient.emrId,
+        after: { completedCount, status, lastReading: updated.lastReading },
+      });
+
+      return toClinicalTaskWire(updated);
+    },
+    { facilityId },
+  );
+}
+
+export function deleteClinicalTask(id: string): Promise<void> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const existing = await tx.clinicalTask.findFirst({
+        where: { id, facilityId },
+      });
+      if (!existing) throw new NotFoundError("ClinicalTask", id);
+      await tx.clinicalTask.delete({ where: { id } });
+      await writeAudit(tx, {
+        action: "nursing.task_deleted",
+        entityType: "clinical_task",
+        entityId: id,
+        businessId: existing.patientId,
+      });
     },
     { facilityId },
   );

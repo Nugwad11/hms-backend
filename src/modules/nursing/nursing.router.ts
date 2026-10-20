@@ -24,22 +24,25 @@ import { Router } from "express";
 import { PERMISSIONS } from "../../config/constants.js";
 import { requirePermission } from "../../http/middleware/require-permission.js";
 import { validate } from "../../http/middleware/validate.js";
-import { created, ok } from "../../http/response.js";
+import { created, noContent, ok } from "../../http/response.js";
 import {
   createClinicalTask,
   createMarEntry,
   createSpecialEvent,
+  deleteClinicalTask,
   listClinicalTasks,
   listFluidEntries,
   listMarEntries,
   listSpecialEvents,
   listVitalReadings,
+  updateClinicalTask,
 } from "./service.js";
 import {
   createClinicalTaskSchema,
   createMarEntrySchema,
   createSpecialEventSchema,
   nursingListQuerySchema,
+  updateClinicalTaskSchema,
 } from "./schemas.js";
 
 /** `GET /api/v1/vital-readings` — optional `?patient=` (EMR id or patient UUID). */
@@ -74,6 +77,23 @@ export function clinicalTasksRouter(): Router {
     async (req, res) => {
       const task = await createClinicalTask(createClinicalTaskSchema.parse(req.body));
       created(res, task, `${req.baseUrl}/${task.id}`);
+    },
+  );
+  router.patch(
+    "/:id",
+    requirePermission(PERMISSIONS.NURSING_WRITE),
+    validate({ body: updateClinicalTaskSchema }),
+    async (req, res) => {
+      const task = await updateClinicalTask(req.params.id, updateClinicalTaskSchema.parse(req.body));
+      ok(res, task);
+    },
+  );
+  router.delete(
+    "/:id",
+    requirePermission(PERMISSIONS.NURSING_WRITE),
+    async (req, res) => {
+      await deleteClinicalTask(req.params.id);
+      noContent(res);
     },
   );
   return router;

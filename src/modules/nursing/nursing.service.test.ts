@@ -16,11 +16,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as PrismaModule from "../../platform/db/prisma.js";
 import { runWithContext } from "../../platform/db/request-context.js";
 import {
+  createClinicalTask,
+  deleteClinicalTask,
   listClinicalTasks,
   listFluidEntries,
   listMarEntries,
   listSpecialEvents,
   listVitalReadings,
+  updateClinicalTask,
 } from "./service.js";
 import {
   db,
@@ -248,6 +251,55 @@ describe("listClinicalTasks", () => {
     const rows = await inFacility(() => listClinicalTasks({}));
 
     expect(rows.map((r) => r.id)).toEqual(["ct-1"]);
+  });
+});
+
+/* ---------------------------------------------------- clinical task mutations */
+
+describe("clinical task mutations", () => {
+  it("schedules a new clinical task for a patient", async () => {
+    seedNursing();
+    const task = await inFacility(() =>
+      createClinicalTask({
+        patient: "EMR/16/05/0001",
+        category: "Blood pressure",
+        taskCount: 4,
+        interval: "4 hourly",
+        intervalMinutes: 240,
+        status: "Due",
+      }),
+    );
+
+    expect(task.patientEmrId).toBe("EMR/16/05/0001");
+    expect(task.category).toBe("Blood pressure");
+    expect(task.taskCount).toBe(4);
+    expect(task.completedCount).toBe(0);
+    expect(task.status).toBe("Due");
+  });
+
+  it("updates clinical task progress, reading, and automatically completes when count reached", async () => {
+    seedNursing();
+    db.state.clinicalTasks.push(fakeClinicalTask({ id: "ct-1", taskCount: 2, completedCount: 1 }));
+
+    const updated = await inFacility(() =>
+      updateClinicalTask("ct-1", {
+        incrementCompleted: true,
+        lastReading: "120/80 mmHg",
+      }),
+    );
+
+    expect(updated.completedCount).toBe(2);
+    expect(updated.lastReading).toBe("120/80 mmHg");
+    expect(updated.status).toBe("Completed");
+  });
+
+  it("deletes a scheduled clinical task", async () => {
+    seedNursing();
+    db.state.clinicalTasks.push(fakeClinicalTask({ id: "ct-to-delete" }));
+
+    await inFacility(() => deleteClinicalTask("ct-to-delete"));
+    const exists = db.state.clinicalTasks.some((t) => t.id === "ct-to-delete");
+    expect(exists).toBe(false);
   });
 });
 
