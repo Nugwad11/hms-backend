@@ -52,6 +52,10 @@ export const nursingListQuerySchema = z
 
 export type NursingListQuery = z.infer<typeof nursingListQuerySchema>;
 
+export const clinicalTaskIdParam = z.object({
+  id: z.string().min(1),
+});
+
 /* ------------------------------------------------------------- wire shapes */
 
 /** `avpu` from `lib/types.ts` — a CHECK-constrained `String` column. */

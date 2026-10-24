@@ -41,6 +41,7 @@ import {
   createClinicalTaskSchema,
   createMarEntrySchema,
   createSpecialEventSchema,
+  clinicalTaskIdParam,
   nursingListQuerySchema,
   updateClinicalTaskSchema,
 } from "./schemas.js";
@@ -82,17 +83,20 @@ export function clinicalTasksRouter(): Router {
   router.patch(
     "/:id",
     requirePermission(PERMISSIONS.NURSING_WRITE),
-    validate({ body: updateClinicalTaskSchema }),
+    validate({ params: clinicalTaskIdParam, body: updateClinicalTaskSchema }),
     async (req, res) => {
-      const task = await updateClinicalTask(req.params.id, updateClinicalTaskSchema.parse(req.body));
+      const { id } = clinicalTaskIdParam.parse(req.params);
+      const task = await updateClinicalTask(id, updateClinicalTaskSchema.parse(req.body));
       ok(res, task);
     },
   );
   router.delete(
     "/:id",
     requirePermission(PERMISSIONS.NURSING_WRITE),
+    validate({ params: clinicalTaskIdParam }),
     async (req, res) => {
-      await deleteClinicalTask(req.params.id);
+      const { id } = clinicalTaskIdParam.parse(req.params);
+      await deleteClinicalTask(id);
       noContent(res);
     },
   );

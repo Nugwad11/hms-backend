@@ -70,7 +70,7 @@ function toPhysiotherapyWire(row: PhysiotherapySessionRow): PhysiotherapySession
     ...(row.outcome ? { outcome: row.outcome } : {}),
     ...(row.notes === null ? {} : { notes: row.notes }),
     ...(row.sessionNotes && Array.isArray(row.sessionNotes) && row.sessionNotes.length > 0
-      ? { sessionNotes: row.sessionNotes as PhysiotherapySessionWire["sessionNotes"] }
+      ? { sessionNotes: row.sessionNotes as NonNullable<PhysiotherapySessionWire["sessionNotes"]> }
       : {}),
   };
 }

@@ -30,6 +30,7 @@ import {
 } from "./service.js";
 import {
   createPhysiotherapySessionSchema,
+  physiotherapySessionIdParam,
   physiotherapyQuerySchema,
   updatePhysiotherapySessionSchema,
 } from "./schemas.js";
@@ -57,17 +58,20 @@ export function physiotherapyRouter(): Router {
   router.patch(
     "/:id",
     requirePermission(PERMISSIONS.PHYSIOTHERAPY_WRITE),
-    validate({ body: updatePhysiotherapySessionSchema }),
+    validate({ params: physiotherapySessionIdParam, body: updatePhysiotherapySessionSchema }),
     async (req, res) => {
-      const updated = await updatePhysiotherapySession(req.params.id, updatePhysiotherapySessionSchema.parse(req.body));
+      const { id } = physiotherapySessionIdParam.parse(req.params);
+      const updated = await updatePhysiotherapySession(id, updatePhysiotherapySessionSchema.parse(req.body));
       ok(res, updated);
     },
   );
   router.delete(
     "/:id",
     requirePermission(PERMISSIONS.PHYSIOTHERAPY_WRITE),
+    validate({ params: physiotherapySessionIdParam }),
     async (req, res) => {
-      await deletePhysiotherapySession(req.params.id);
+      const { id } = physiotherapySessionIdParam.parse(req.params);
+      await deletePhysiotherapySession(id);
       noContent(res);
     },
   );

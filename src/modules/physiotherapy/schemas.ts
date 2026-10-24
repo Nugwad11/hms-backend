@@ -66,4 +66,8 @@ export const updatePhysiotherapySessionSchema = z.object({
   notes: z.string().trim().optional(),
   sessionNote: z.string().trim().optional(),
 });
-export type UpdatePhysiotherapySessionInput = z.infer<typeof updatePhysiotherapySessionSchema>;
+export type UpdatePhysiotherapySessionInput = z.infer<typeof updatePhysiotherapySessionSchema>;
+
+export const physiotherapySessionIdParam = z.object({
+  id: z.string().min(1),
+});
