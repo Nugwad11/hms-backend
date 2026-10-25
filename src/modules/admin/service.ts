@@ -59,6 +59,10 @@ import {
 import * as repo from "./repository.js";
 import type {
   AcceptInvitationInput,
+  BulkCategoryItem,
+  BulkCategoryRowResult,
+  BulkCreateCategoriesInput,
+  BulkCreateCategoriesResultWire,
   BulkCreateDepartmentsInput,
   BulkCreateDepartmentsResultWire,
   BulkDepartmentRowResult,
@@ -1118,6 +1122,91 @@ export async function createCategory(
     );
     return toCategoryWire(row, 0);
   });
+}
+
+export async function bulkCreateCategories(
+  input: BulkCreateCategoriesInput,
+  ctx: AdminRequestContext,
+): Promise<BulkCreateCategoriesResultWire> {
+  const actor = requireActor();
+  assertPermission(actor.permissions, P.ADMIN_MANAGE_USERS);
+
+  const results: BulkCategoryRowResult[] = [];
+  let createdCount = 0;
+  let failedCount = 0;
+
+  for (let i = 0; i < input.categories.length; i++) {
+    const item = input.categories[i]!;
+    const name = item.name.trim();
+
+    try {
+      const createdCategory = await withFacility(actor.facilityId, async (tx) => {
+        const nameClash = await repo.findCategoryByName(tx, actor.facilityId, name);
+        if (nameClash !== null) {
+          throw new ConflictError(`A category with name "${name}" already exists.`);
+        }
+
+        const key =
+          item.key?.trim() ||
+          (await uniqueCategoryKey(tx, actor.facilityId, deriveKey(name)));
+
+        if (item.key?.trim()) {
+          const keyClash = await repo.findCategoryByKey(tx, actor.facilityId, key);
+          if (keyClash !== null) {
+            throw new ConflictError(`A category with key "${key}" already exists.`);
+          }
+        }
+
+        const row = await repo.createCategory(tx, {
+          id: newId(),
+          facilityId: actor.facilityId,
+          name,
+          key,
+          description: item.description?.trim() || null,
+          active: item.active !== false,
+          sortOrder: item.sortOrder ?? 0,
+        });
+
+        await writeAudit(
+          tx,
+          {
+            action: "admin.user_category_created",
+            entityType: "user_category",
+            entityId: row.id,
+            after: { name: row.name, key: row.key },
+          },
+          auditMeta(ctx),
+        );
+
+        return row;
+      });
+
+      createdCount++;
+      results.push({
+        index: i,
+        name: createdCategory.name,
+        key: createdCategory.key,
+        success: true,
+        categoryId: createdCategory.id,
+      });
+    } catch (err: any) {
+      failedCount++;
+      results.push({
+        index: i,
+        name,
+        key: item.key,
+        success: false,
+        error: err.message || "Failed to create category.",
+      });
+    }
+  }
+
+  return {
+    total: input.categories.length,
+    createdCount,
+    failedCount,
+    results,
+  };
 }
 
 export async function updateCategory(

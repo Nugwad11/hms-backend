@@ -39,6 +39,7 @@ import {
 } from "../shifts.schemas.js";
 import {
   assignStaffSchema,
+  bulkCreateCategoriesSchema,
   bulkCreateDepartmentsSchema,
   bulkRegisterUsersSchema,
   categoryBodySchema,
@@ -243,6 +244,17 @@ export function adminRouter(): Router {
     async (req, res) => {
       const result = await service.createCategory(categoryBodySchema.parse(req.body), facts(req));
       created(res, result, `${req.baseUrl}/user-categories/${result.id}`);
+    },
+  );
+
+  router.post(
+    "/user-categories/bulk",
+    requirePermission(PERMISSIONS.ADMIN_MANAGE_USERS),
+    requireJsonBody,
+    validate({ body: bulkCreateCategoriesSchema }),
+    async (req, res) => {
+      const result = await service.bulkCreateCategories(bulkCreateCategoriesSchema.parse(req.body), facts(req));
+      ok(res, result);
     },
   );
 

@@ -206,6 +206,49 @@ export const categoryBodySchema = z
 
 export type CategoryBody = z.infer<typeof categoryBodySchema>;
 
+export const bulkCategoryItemSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    key: z
+      .string()
+      .trim()
+      .min(1)
+      .max(48)
+      .regex(/^[a-z][a-z0-9_]*$/, "must be lowercase letters, digits or underscores")
+      .nullable()
+      .optional(),
+    description: z.string().trim().max(500).nullable().optional(),
+    active: z.boolean().optional(),
+    sortOrder: z.coerce.number().int().min(0).max(100_000).optional(),
+  })
+  .strict();
+
+export type BulkCategoryItem = z.infer<typeof bulkCategoryItemSchema>;
+
+export const bulkCreateCategoriesSchema = z
+  .object({
+    categories: z.array(bulkCategoryItemSchema).min(1).max(500),
+  })
+  .strict();
+
+export type BulkCreateCategoriesInput = z.infer<typeof bulkCreateCategoriesSchema>;
+
+export interface BulkCategoryRowResult {
+  index: number;
+  name: string;
+  key?: string | null | undefined;
+  success: boolean;
+  categoryId?: string;
+  error?: string;
+}
+
+export interface BulkCreateCategoriesResultWire {
+  total: number;
+  createdCount: number;
+  failedCount: number;
+  results: BulkCategoryRowResult[];
+}
+
 export const updateCategorySchema = categoryBodySchema
   .partial()
   .refine((value) => Object.keys(value).length > 0, {

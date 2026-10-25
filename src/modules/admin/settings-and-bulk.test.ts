@@ -125,3 +125,29 @@ describe("Bulk department schema validation", () => {
     ).toThrow();
   });
 });
+
+describe("Bulk user categories schema validation", () => {
+  it("validates valid category rows", async () => {
+    const { bulkCreateCategoriesSchema } = await import("./schemas.js");
+    const parsed = bulkCreateCategoriesSchema.parse({
+      categories: [
+        { name: "Consultant Physician", key: "consultant_physician", description: "Senior doctors", active: true, sortOrder: 1 },
+        { name: "Staff Nurse" },
+      ],
+    });
+
+    expect(parsed.categories).toHaveLength(2);
+    expect(parsed.categories[0]?.name).toBe("Consultant Physician");
+    expect(parsed.categories[0]?.key).toBe("consultant_physician");
+    expect(parsed.categories[1]?.name).toBe("Staff Nurse");
+  });
+
+  it("rejects invalid keys in category bulk upload", async () => {
+    const { bulkCreateCategoriesSchema } = await import("./schemas.js");
+    expect(() =>
+      bulkCreateCategoriesSchema.parse({
+        categories: [{ name: "Nurse", key: "Invalid-Key!" }],
+      }),
+    ).toThrow();
+  });
+});
