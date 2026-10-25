@@ -1257,6 +1257,16 @@ LOG_LEVEL=info
 SEED_DEMO_DATA=false
 ```
 
+For Gmail, use `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, and
+`SMTP_SECURE=false` with a Google App Password (not the account password).
+Invitation delivery logs include the request ID, masked recipient, SMTP host/port,
+outcome, duration, and safe SMTP error codes; they never include credentials,
+message contents, or invitation links. The console driver also omits message
+bodies and links. SMTP connection, greeting, and socket
+timeouts are capped at 15, 10, and 30 seconds. An “accepted” result means the SMTP
+server accepted the message, not that it reached the recipient's inbox. Failed
+invitations can be resent from the pending staff row.
+
 ### 5.7 Startup banner
 
 `env.ts` exposes `redactedConfig()` — every non-secret key, with secrets replaced by

@@ -47,7 +47,7 @@ import {
   ValidationError,
 } from "../../platform/errors/index.js";
 import { acceptInvitationUrl, invitationEmail } from "../../platform/mail/templates.js";
-import { sendMail } from "../../platform/mail/mailer.js";
+import { sendMail, type MailResult } from "../../platform/mail/mailer.js";
 import { addDays } from "../../shared/datetime.js";
 import { newId } from "../../shared/ids.js";
 import {
@@ -466,8 +466,12 @@ export async function allocateStaffId(
   return candidate;
 }
 
-async function deliverInvitation(prepared: PreparedInvitation, inviterName: string, message: string | undefined): Promise<void> {
-  await sendMail(
+async function deliverInvitation(
+  prepared: PreparedInvitation,
+  inviterName: string,
+  message: string | undefined,
+): Promise<MailResult> {
+  return sendMail(
     invitationEmail({
       to: prepared.email,
       firstName: prepared.firstName,
@@ -606,11 +610,12 @@ export async function inviteUser(
     };
   });
 
-  await deliverInvitation(prepared, actor.displayName, input.message);
+  const mailResult = await deliverInvitation(prepared, actor.displayName, input.message);
   return {
     userId: prepared.userId,
     email: prepared.email,
     expiresAt: prepared.expiresAt.toISOString(),
+    emailStatus: mailResult.accepted ? "accepted" : "not_sent",
     staffNumber: prepared.staffNumber,
   };
 }
@@ -681,11 +686,12 @@ export async function resendInvitation(
     };
   });
 
-  await deliverInvitation(prepared, actor.displayName, undefined);
+  const mailResult = await deliverInvitation(prepared, actor.displayName, undefined);
   return {
     userId: prepared.userId,
     email: prepared.email,
     expiresAt: prepared.expiresAt.toISOString(),
+    emailStatus: mailResult.accepted ? "accepted" : "not_sent",
   };
 }
 

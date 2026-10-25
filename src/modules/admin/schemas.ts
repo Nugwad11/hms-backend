@@ -420,6 +420,7 @@ export interface InvitationSentWire {
   userId: string;
   email: string;
   expiresAt: string;
+  emailStatus: "accepted" | "not_sent";
   staffNumber?: string | null | undefined;
 }
 
@@ -507,4 +508,3 @@ export interface FacilitySettingsWire {
   staffIdFormat: StaffIdFormat;
   sampleStaffId: string;
 }
-
