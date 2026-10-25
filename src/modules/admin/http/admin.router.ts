@@ -109,7 +109,6 @@ export function adminRouter(): Router {
   router.post(
     "/users/:id/invitations",
     requirePermission(PERMISSIONS.ADMIN_MANAGE_USERS),
-    requireJsonBody,
     validate({ params: userIdParam }),
     async (req, res) => {
       const { id } = userIdParam.parse(req.params);
