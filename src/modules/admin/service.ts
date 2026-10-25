@@ -59,7 +59,6 @@ import {
 import * as repo from "./repository.js";
 import type {
   AcceptInvitationInput,
-  BulkCategoryItem,
   BulkCategoryRowResult,
   BulkCreateCategoriesInput,
   BulkCreateCategoriesResultWire,
