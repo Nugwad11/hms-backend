@@ -35,6 +35,7 @@ const USER_IDENTITY_SELECT = {
   title: true,
   speciality: true,
   status: true,
+  mustChangePassword: true,
   lastLoginAt: true,
   deletedAt: true,
 } as const;
@@ -61,6 +62,7 @@ export interface UserIdentity {
   title: string | null;
   speciality: string | null;
   status: string;
+  mustChangePassword: boolean;
   lastLoginAt: Date | null;
   deletedAt: Date | null;
 }
@@ -124,6 +126,8 @@ export interface CreateUserInput {
   passwordHash: string;
   title: string | null;
   speciality: string | null;
+  status?: "Pending" | "Active";
+  mustChangePassword?: boolean;
 }
 
 export async function createUser(tx: Tx, input: CreateUserInput): Promise<UserIdentity> {
@@ -136,9 +140,8 @@ export async function createUser(tx: Tx, input: CreateUserInput): Promise<UserId
       passwordHash: input.passwordHash,
       title: input.title,
       speciality: input.speciality,
-      // An invited account cannot sign in until the token is exchanged; `Pending`
-      // is the schema's own word for that state.
-      status: "Pending",
+      status: input.status ?? "Pending",
+      mustChangePassword: input.mustChangePassword ?? false,
     },
     select: USER_IDENTITY_SELECT,
   });

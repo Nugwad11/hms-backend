@@ -419,8 +419,10 @@ export interface InvitationAcceptedWire {
 export interface InvitationSentWire {
   userId: string;
   email: string;
-  expiresAt: string;
-  emailStatus: "accepted" | "not_sent";
+  expiresAt?: string;
+  emailStatus: "accepted" | "not_sent" | "failed";
+  /** Returned once, only when a newly provisioned temporary credential was not emailed. */
+  temporaryPassword?: string;
   staffNumber?: string | null | undefined;
 }
 

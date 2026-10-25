@@ -42,12 +42,13 @@ import { withReadTransaction, withTenantTransaction, type Tx } from "../../platf
 import {
   ConflictError,
   ForbiddenError,
+  InternalError,
   NotFoundError,
   UnprocessableError,
   ValidationError,
 } from "../../platform/errors/index.js";
 import { acceptInvitationUrl, invitationEmail } from "../../platform/mail/templates.js";
-import { sendMail, type MailResult } from "../../platform/mail/mailer.js";
+import { sendMail } from "../../platform/mail/mailer.js";
 import { addDays } from "../../shared/datetime.js";
 import { newId } from "../../shared/ids.js";
 import {
@@ -380,7 +381,11 @@ export async function listUsers(query: ListUsersQuery): Promise<Paginated<StaffU
     return {
       ...envelope,
       data: envelope.data.map((row) =>
-        toStaffUser(row, roleMap.get(row.userId) ?? [], pending.has(row.userId)),
+        toStaffUser(
+          row,
+          roleMap.get(row.userId) ?? [],
+          pending.has(row.userId) || row.user.mustChangePassword,
+        ),
       ),
     };
   });
@@ -391,12 +396,20 @@ interface PreparedInvitation {
   email: string;
   firstName: string;
   lastName: string;
-  token: string;
-  expiresAt: Date;
+  token?: string;
+  temporaryPassword?: string;
+  expiresAt?: Date;
   facilityName: string;
   roleNames: string[];
   departmentName: string;
   staffNumber?: string | null;
+}
+
+function createTemporaryPassword(): string {
+  for (;;) {
+    const password = randomToken(24);
+    if (Object.keys(checkPasswordPolicy(password)).length === 0) return password;
+  }
 }
 
 export function generateStaffId(format: StaffIdFormat, sequence: number, date: Date = new Date()): string {
@@ -470,21 +483,34 @@ async function deliverInvitation(
   prepared: PreparedInvitation,
   inviterName: string,
   message: string | undefined,
-): Promise<MailResult> {
-  return sendMail(
-    invitationEmail({
-      to: prepared.email,
-      firstName: prepared.firstName,
-      lastName: prepared.lastName,
-      facilityName: prepared.facilityName,
-      inviterName,
-      roleNames: prepared.roleNames,
-      departmentName: prepared.departmentName,
-      acceptUrl: acceptInvitationUrl(prepared.token),
-      expiresAt: prepared.expiresAt,
-      message,
-    }),
-  );
+): Promise<{ accepted: boolean; failed: boolean }> {
+  try {
+    const result = await sendMail(
+      invitationEmail({
+        to: prepared.email,
+        firstName: prepared.firstName,
+        lastName: prepared.lastName,
+        facilityName: prepared.facilityName,
+        inviterName,
+        roleNames: prepared.roleNames,
+        departmentName: prepared.departmentName,
+        ...(prepared.token ? { acceptUrl: acceptInvitationUrl(prepared.token) } : {}),
+        ...(prepared.temporaryPassword ? { temporaryPassword: prepared.temporaryPassword } : {}),
+        ...(prepared.expiresAt === undefined ? {} : { expiresAt: prepared.expiresAt }),
+        message,
+      }),
+    );
+    return { accepted: result.accepted, failed: false };
+  } catch (error) {
+    if (
+      prepared.temporaryPassword !== undefined &&
+      error instanceof InternalError &&
+      error.code === "mail_delivery_failed"
+    ) {
+      return { accepted: false, failed: true };
+    }
+    throw error;
+  }
 }
 
 export async function inviteUser(
@@ -515,18 +541,21 @@ export async function inviteUser(
 
     let user = await repo.findUserByEmail(tx, email);
     let createNew = false;
+    let temporaryPassword: string | undefined;
+    let token: string | undefined;
     if (user === null) {
       createNew = true;
+      temporaryPassword = createTemporaryPassword();
       user = await repo.createUser(tx, {
         id: newId(),
         email,
         firstName: input.firstName,
         lastName: input.lastName,
-        // An unusable random secret; the account cannot sign in until the
-        // invitation is accepted and a real password is set.
-        passwordHash: await hashPassword(randomToken(32)),
+        passwordHash: await hashPassword(temporaryPassword),
         title: input.title ?? null,
         speciality: input.speciality ?? null,
+        status: "Active",
+        mustChangePassword: true,
       });
     } else {
       const existing = await repo.findMembership(tx, actor.facilityId, user.id);
@@ -560,23 +589,26 @@ export async function inviteUser(
     });
     await repo.addUserRoles(tx, user.id, roles.map((role) => role.id));
 
-    // A resend (or a re-invite) must invalidate any link already in an inbox.
-    await repo.invalidateInvitations(tx, user.id, now);
-    const token = randomToken();
-    await repo.createToken(tx, {
-      id: newId(),
-      userId: user.id,
-      purpose: "StaffInvitation",
-      tokenHash: tokenDigest(token),
-      expiresAt,
-      metadata: {
-        facilityId: actor.facilityId,
-        roleIds: roles.map((role) => role.id),
-        departmentId: department.id,
-        categoryId: category?.id ?? null,
-        staffNumber,
-      },
-    });
+    if (temporaryPassword === undefined) {
+      // Existing global accounts retain the one-time link flow; never replace an
+      // established password just because the account joins another facility.
+      await repo.invalidateInvitations(tx, user.id, now);
+      token = randomToken();
+      await repo.createToken(tx, {
+        id: newId(),
+        userId: user.id,
+        purpose: "StaffInvitation",
+        tokenHash: tokenDigest(token),
+        expiresAt,
+        metadata: {
+          facilityId: actor.facilityId,
+          roleIds: roles.map((role) => role.id),
+          departmentId: department.id,
+          categoryId: category?.id ?? null,
+          staffNumber,
+        },
+      });
+    }
 
     await writeAudit(
       tx,
@@ -601,8 +633,9 @@ export async function inviteUser(
       email: user.email,
       firstName: input.firstName,
       lastName: input.lastName,
-      token,
-      expiresAt,
+      ...(token === undefined ? {} : { token }),
+      ...(temporaryPassword === undefined ? {} : { temporaryPassword }),
+      ...(token === undefined ? {} : { expiresAt }),
       facilityName: facility?.name ?? "your facility",
       roleNames: roles.map((role) => role.name),
       departmentName: department.name,
@@ -610,12 +643,15 @@ export async function inviteUser(
     };
   });
 
-  const mailResult = await deliverInvitation(prepared, actor.displayName, input.message);
+  const delivery = await deliverInvitation(prepared, actor.displayName, input.message);
   return {
     userId: prepared.userId,
     email: prepared.email,
-    expiresAt: prepared.expiresAt.toISOString(),
-    emailStatus: mailResult.accepted ? "accepted" : "not_sent",
+    ...(prepared.expiresAt === undefined ? {} : { expiresAt: prepared.expiresAt.toISOString() }),
+    emailStatus: delivery.accepted ? "accepted" : delivery.failed ? "failed" : "not_sent",
+    ...(!delivery.accepted && prepared.temporaryPassword
+      ? { temporaryPassword: prepared.temporaryPassword }
+      : {}),
     staffNumber: prepared.staffNumber,
   };
 }
@@ -635,31 +671,48 @@ export async function resendInvitation(
     if (membership === null || membership.user.deletedAt !== null) {
       throw new NotFoundError("Staff member");
     }
-    if (membership.user.status === "Active") {
+    const isTemporaryPasswordAccount = membership.user.status === "Active" && membership.user.mustChangePassword;
+    if (membership.user.status === "Active" && !isTemporaryPasswordAccount) {
       throw new ConflictError("This account has already been activated.", {
         details: { userId },
+      });
+    }
+    if (membership.user.status !== "Pending" && !isTemporaryPasswordAccount) {
+      throw new ConflictError("An invitation cannot be resent for an inactive account.", {
+        details: { userId, status: membership.user.status },
       });
     }
 
     const roleRows = await repo.listUserRoles(tx, [userId]);
     const roleNames = roleRows.flatMap((row) => (row.role === null ? [] : [row.role.name]));
 
-    await repo.invalidateInvitations(tx, userId, now);
-    const token = randomToken();
-    await repo.createToken(tx, {
-      id: newId(),
-      userId,
-      purpose: "StaffInvitation",
-      tokenHash: tokenDigest(token),
-      expiresAt,
-      metadata: {
-        facilityId: actor.facilityId,
-        roleIds: roleRows.flatMap((row) => (row.role === null ? [] : [row.role.id])),
-        departmentId: membership.department?.id ?? null,
-        categoryId: membership.category?.id ?? null,
-        staffNumber: membership.staffNumber,
-      },
-    });
+    let token: string | undefined;
+    let temporaryPassword: string | undefined;
+    if (isTemporaryPasswordAccount) {
+      temporaryPassword = createTemporaryPassword();
+      await repo.updateUser(tx, userId, {
+        passwordHash: await hashPassword(temporaryPassword),
+        mustChangePassword: true,
+        passwordChangedAt: now,
+      });
+    } else {
+      await repo.invalidateInvitations(tx, userId, now);
+      token = randomToken();
+      await repo.createToken(tx, {
+        id: newId(),
+        userId,
+        purpose: "StaffInvitation",
+        tokenHash: tokenDigest(token),
+        expiresAt,
+        metadata: {
+          facilityId: actor.facilityId,
+          roleIds: roleRows.flatMap((row) => (row.role === null ? [] : [row.role.id])),
+          departmentId: membership.department?.id ?? null,
+          categoryId: membership.category?.id ?? null,
+          staffNumber: membership.staffNumber,
+        },
+      });
+    }
 
     await writeAudit(
       tx,
@@ -678,20 +731,24 @@ export async function resendInvitation(
       email: membership.user.email,
       firstName: membership.user.firstName,
       lastName: membership.user.lastName,
-      token,
-      expiresAt,
+      ...(token === undefined ? {} : { token }),
+      ...(temporaryPassword === undefined ? {} : { temporaryPassword }),
+      ...(token === undefined ? {} : { expiresAt }),
       facilityName: facility?.name ?? "your facility",
       roleNames,
       departmentName: membership.department?.name ?? "Unassigned",
     };
   });
 
-  const mailResult = await deliverInvitation(prepared, actor.displayName, undefined);
+  const delivery = await deliverInvitation(prepared, actor.displayName, undefined);
   return {
     userId: prepared.userId,
     email: prepared.email,
-    expiresAt: prepared.expiresAt.toISOString(),
-    emailStatus: mailResult.accepted ? "accepted" : "not_sent",
+    ...(prepared.expiresAt === undefined ? {} : { expiresAt: prepared.expiresAt.toISOString() }),
+    emailStatus: delivery.accepted ? "accepted" : delivery.failed ? "failed" : "not_sent",
+    ...(!delivery.accepted && prepared.temporaryPassword
+      ? { temporaryPassword: prepared.temporaryPassword }
+      : {}),
   };
 }
 
@@ -831,7 +888,11 @@ async function loadStaffUser(tx: Tx, facilityId: string, userId: string): Promis
   if (membership === null) throw new NotFoundError("Staff member");
   const roleRows = await repo.listUserRoles(tx, [userId]);
   const pending = await repo.listActiveInvitationUserIds(tx, [userId], new Date());
-  return toStaffUser(membership, groupRoles(roleRows).get(userId) ?? [], pending.length > 0);
+  return toStaffUser(
+    membership,
+    groupRoles(roleRows).get(userId) ?? [],
+    pending.length > 0 || membership.user.mustChangePassword,
+  );
 }
 
 /* ------------------------------------------------------------- departments */

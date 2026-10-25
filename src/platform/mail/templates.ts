@@ -41,19 +41,20 @@ export interface InvitationEmailInput {
   roleNames: readonly string[];
   departmentName: string;
   /** Full, absolute accept URL including the one-time token. */
-  acceptUrl: string;
-  expiresAt: Date;
+  acceptUrl?: string;
+  /** Unique one-time password that must be changed after the first login. */
+  temporaryPassword?: string;
+  expiresAt?: Date;
   /** Optional personal note from the inviter. */
   message?: string | undefined;
 }
 
 /**
- * The staff invitation. The link is the whole point, so it appears in both the
- * text and the HTML parts and is never hidden behind a redirector.
+ * Staff onboarding is either an invitation link or a unique temporary password.
  */
 export function invitationEmail(input: InvitationEmailInput): MailMessage {
   const fullName = `${input.firstName} ${input.lastName}`.trim();
-  const expiry = input.expiresAt.toUTCString();
+  const expiry = input.expiresAt?.toUTCString();
   const roles = input.roleNames.length > 0 ? input.roleNames.join(", ") : "your assigned role";
   const note = input.message?.trim();
 
@@ -66,10 +67,19 @@ export function invitationEmail(input: InvitationEmailInput): MailMessage {
     `Department: ${input.departmentName}`,
     ...(note ? ["", `Note from administrator:`, note] : []),
     "",
-    "Please set your password and activate your account:",
-    input.acceptUrl,
-    "",
-    `This link expires on ${expiry}. If it expires, ask an administrator to resend your activation link.`,
+    ...(input.temporaryPassword
+      ? [
+          "Sign in with your work email and this temporary password:",
+          input.temporaryPassword,
+          "",
+          "You must choose a new password immediately after your first sign-in. Do not share this temporary password.",
+        ]
+      : [
+          "Please set your password and activate your account:",
+          input.acceptUrl ?? "",
+          "",
+          `This link expires on ${expiry ?? "the date shown in the invitation"}. If it expires, ask an administrator to resend your activation link.`,
+        ]),
     "",
     `If you were not expecting this registration, you can contact your hospital administrator.`,
   ].join("\n");
@@ -83,14 +93,24 @@ export function invitationEmail(input: InvitationEmailInput): MailMessage {
     `<li><strong>Department:</strong> ${escapeHtml(input.departmentName)}</li>`,
     "</ul>",
     ...(note ? [`<blockquote>${escapeHtml(note)}</blockquote>`] : []),
-    `<p><a href="${escapeHtml(input.acceptUrl)}">Set your password and activate your account</a></p>`,
-    `<p>This link expires on ${escapeHtml(expiry)}. If it expires, ask an administrator to resend your activation link.</p>`,
+    ...(input.temporaryPassword
+      ? [
+          `<p>Sign in with your work email and this temporary password:</p>`,
+          `<p><strong>${escapeHtml(input.temporaryPassword)}</strong></p>`,
+          "<p>You must choose a new password immediately after your first sign-in. Do not share this temporary password.</p>",
+        ]
+      : [
+          `<p><a href="${escapeHtml(input.acceptUrl ?? "")}">Set your password and activate your account</a></p>`,
+          `<p>This link expires on ${escapeHtml(expiry ?? "the date shown in the invitation")}. If it expires, ask an administrator to resend your activation link.</p>`,
+        ]),
     `<p style="color:#666">If you were not expecting this registration, you can contact your hospital administrator.</p>`,
   ].join("\n");
 
   return {
     to: input.to,
-    subject: `Welcome to ${input.facilityName} - Set your password`,
+    subject: input.temporaryPassword
+      ? `Your temporary ${env.APP_NAME} sign-in details`
+      : `Welcome to ${input.facilityName} - Set your password`,
     text,
     html,
   };
