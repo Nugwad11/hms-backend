@@ -30,11 +30,12 @@
  * force one of the members to be invented, so the whole bundle drops — the
  * same rule laboratory applies to its `specimen` bundle.
  */
-import { requireFacilityId } from "../../platform/db/request-context.js";
+import { requireActor, requireFacilityId } from "../../platform/db/request-context.js";
 import { nextBusinessId, withReadTransaction, withTenantTransaction } from "../../platform/db/transaction.js";
 import { formatBusinessId, newId } from "../../shared/ids.js";
-import { ID_SERIES } from "../../config/constants.js";
-import { NotFoundError } from "../../platform/errors/index.js";
+import { ID_SERIES, PERMISSIONS } from "../../config/constants.js";
+import { assertPermission } from "../../platform/auth/rbac.js";
+import { ConflictError, NotFoundError } from "../../platform/errors/index.js";
 import { writeAudit } from "../../platform/audit/writer.js";
 import { currentContext } from "../../http/middleware/request-context.js";
 import {
@@ -52,6 +53,8 @@ import type {
   PrescriptionLineWire,
   PrescriptionsQuery,
   PrescriptionWire,
+  PharmacyStockBatchWire,
+  ReceiveDrugStockInput,
 } from "./schemas.js";
 
 /** Patient EMR ids are `EMR/YY/MM/NNNN` — matches `patientEmrIdSchema`. */
@@ -162,6 +165,150 @@ export function listDrugs(): Promise<DrugWire[]> {
     },
     { facilityId },
   );
+}
+
+/** Stock-management view: includes expired and empty batches for reconciliation. */
+export function listPharmacyStock(): Promise<PharmacyStockBatchWire[]> {
+  const facilityId = requireFacilityId();
+  return withReadTransaction(
+    async (tx) => {
+      const rows = await tx.drugBatch.findMany({
+        where: { facilityId },
+        orderBy: [{ expiryDate: "asc" }, { batchNo: "asc" }],
+        include: { drug: { select: { generic: true, brand: true, strength: true, unit: true } } },
+      });
+      return rows.map((row) => ({
+        id: row.id,
+        drugId: row.drugId,
+        generic: row.drug.generic,
+        brand: row.drug.brand,
+        strength: row.drug.strength,
+        unit: row.drug.unit,
+        batchNo: row.batchNo,
+        expiry: row.expiryDate.toISOString().slice(0, 10),
+        stock: row.stock,
+        reserved: row.reserved,
+        unitPrice: toMoney(row.unitPrice),
+        supplier: row.supplier,
+        receivedAt: row.receivedAt.toISOString(),
+      }));
+    },
+    { facilityId },
+  );
+}
+
+/** Receive stock into FEFO batches and append matching receipt ledger rows atomically. */
+export function receiveDrugStock(input: ReceiveDrugStockInput): Promise<{
+  received: Array<{ batchId: string; drugId: string; batchNo: string; quantity: number; balanceAfter: number }>;
+}> {
+  const actor = requireActor();
+  assertPermission(actor.permissions, PERMISSIONS.PHARMACY_MANAGE_STOCK);
+  const facilityId = actor.facilityId;
+
+  return withTenantTransaction(async (tx) => {
+    const drugIds = [...new Set(input.rows.map((row) => row.drugId))];
+    const drugs = await tx.drug.findMany({
+      where: { facilityId, id: { in: drugIds }, active: true },
+      orderBy: [{ id: "asc" }],
+    });
+    const activeDrugIds = new Set(drugs.map((drug) => drug.id));
+    const missingDrugId = drugIds.find((drugId) => !activeDrugIds.has(drugId));
+    if (missingDrugId !== undefined) {
+      throw new NotFoundError("Active drug", missingDrugId);
+    }
+
+    const received: Array<{
+      batchId: string;
+      drugId: string;
+      batchNo: string;
+      quantity: number;
+      balanceAfter: number;
+    }> = [];
+
+    for (const row of input.rows) {
+      const expiryDate = new Date(`${row.expiry}T00:00:00.000Z`);
+      const existing = await tx.drugBatch.findFirst({
+        where: { facilityId, drugId: row.drugId, batchNo: row.batchNo },
+      });
+      if (existing && existing.expiryDate.toISOString().slice(0, 10) !== row.expiry) {
+        throw new ConflictError(
+          `Batch ${row.batchNo} already exists for this drug with a different expiry date.`,
+        );
+      }
+
+      const now = new Date();
+      const batch = await tx.drugBatch.upsert({
+        where: {
+          facilityId_drugId_batchNo: {
+            facilityId,
+            drugId: row.drugId,
+            batchNo: row.batchNo,
+          },
+        },
+        create: {
+          id: newId(),
+          facilityId,
+          drugId: row.drugId,
+          batchNo: row.batchNo,
+          expiryDate,
+          stock: row.quantity,
+          reserved: 0,
+          unitPrice: row.unitPrice,
+          supplier: row.supplier ?? null,
+          receivedAt: now,
+        },
+        update: {
+          stock: { increment: row.quantity },
+          unitPrice: row.unitPrice,
+          supplier: row.supplier ?? null,
+        },
+      });
+
+      await tx.drugStockMove.create({
+        data: {
+          id: newId(),
+          facilityId,
+          drugId: row.drugId,
+          batchId: batch.id,
+          reason: "receipt",
+          quantity: row.quantity,
+          balanceAfter: batch.stock,
+          referenceType: "stock_receipt",
+          referenceId: null,
+          performedById: actor.userId,
+          notes: row.notes ?? null,
+          occurredAt: now,
+          createdAt: now,
+        },
+      });
+
+      await writeAudit(tx, {
+        action: "pharmacy.batch_received",
+        entityType: "drug_batch",
+        entityId: batch.id,
+        businessId: row.batchNo,
+        after: {
+          drugId: row.drugId,
+          batchNo: row.batchNo,
+          expiry: row.expiry,
+          received: row.quantity,
+          balanceAfter: batch.stock,
+          unitPrice: row.unitPrice,
+          supplier: row.supplier ?? null,
+        },
+      });
+
+      received.push({
+        batchId: batch.id,
+        drugId: row.drugId,
+        batchNo: row.batchNo,
+        quantity: row.quantity,
+        balanceAfter: batch.stock,
+      });
+    }
+
+    return { received };
+  }, { facilityId });
 }
 
 export function createPrescription(input: CreatePrescriptionInput): Promise<PrescriptionWire> {

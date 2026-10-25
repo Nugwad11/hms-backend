@@ -795,19 +795,20 @@ Read-only by design — no `POST` / `PUT` / `DELETE` exists on the prefix, and a
 
 ## The pharmacy module
 
-§1.2's pharmacy read surface lands as two read-only routes in
-`src/modules/pharmacy` (task 7.9), exported as **per-path router factories**
-the same way laboratory, imaging and inpatient are. Both sit in the
-authenticated group under `requirePermission("pharmacy:read")` and return a
-plain `{ data }` list — the pharmacy page and the profile's regimen tab render
-their lists whole and filter tabs client-side, so paging would be ceremony over
-a bounded set. Each runs inside `withReadTransaction(fn, { facilityId })` so the
-tenant GUC is set for RLS, and every query carries `facilityId` explicitly.
+The prescription and drug-catalogue read surfaces in `src/modules/pharmacy`
+sit in the authenticated group under `requirePermission("pharmacy:read")`.
+Stock management adds an all-batches view and an atomic batch receipt workflow,
+guarded by `pharmacy:manage_stock`. Reads run inside
+`withReadTransaction(fn, { facilityId })`; receipts run inside
+`withTenantTransaction` so the batch change, stock ledger entry and audit row
+commit together.
 
 | Path | Permission | Wire | Filter |
 |---|---|---|---|
 | `/prescriptions` | `pharmacy:read` | `Prescription[]` (§1.2 pharmacy block, `lib/types.ts:252`) | `?patient=` |
 | `/drugs` | `pharmacy:read` | `Drug[]` — the **active drug catalogue** (no frontend type) | — |
+| `/drugs/batches/stock` | `pharmacy:read` | All batch rows with drug, expiry, on-hand, reserved, cost and supplier | — |
+| `/drugs/batches/receipts` | `pharmacy:manage_stock` | `POST { rows: Receipt[] }`, 1–100 rows | — |
 
 **`/drugs` is a deliberate co-mount, and a recorded addition.** §1.2 gives
 `drugBatches` → `GET /drugs/batches` and nothing else under `/drugs`; directory
@@ -839,16 +840,16 @@ both answer through one app. Directory's batches route is **not** absorbed here
 
 ### Write-path gaps recorded
 
-Read-only by design — no `POST` / `PUT` / `DELETE` exists on either prefix, and
-a `POST` answers **405 + `Allow: GET`** (asserted).
-
+- Receipts create a batch or increment its existing stock, requiring the same
+  expiry date for an existing drug/batch pair. Every receipt appends a
+  `drug_stock_moves` row and an audit row in the same transaction. The frontend
+  supports a single manual receipt or an atomic CSV upload with preview and
+  validation.
 - `pharmacy:write` exists in `constants.ts` but guards nothing yet. Filling a
   prescription writes `prescriptions.state`, the dispense / cost / bill stamps
   **and** a FEFO `drug_stock_moves` ledger entry **together** — the Pharmacy
   write flow — and a half-wired verb is worse than an absent one.
-- No stock verb exists (`drug_stock_moves` and `drug_batches.stock` are read
-  only by directory's batch list); dispensing, receiving and stock adjustment
-  land with the same write flow.
+- Dispensing and stock adjustment are not implemented yet.
 - `substitution*` / `dispensedAt` / `cost` / `outstandingBill` have columns and
   mappers but no writer: the read side surfaces them the moment the write flow
   stamps them.

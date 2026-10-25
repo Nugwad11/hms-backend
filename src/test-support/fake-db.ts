@@ -250,6 +250,22 @@ export type FakeDrugBatchRow = {
   updatedAt: Date;
 } & Record<string, unknown>;
 
+export type FakeDrugStockMoveRow = {
+  id: string;
+  facilityId: string;
+  drugId: string;
+  batchId: string | null;
+  reason: string;
+  quantity: number;
+  balanceAfter: number | null;
+  referenceType: string | null;
+  referenceId: string | null;
+  performedById: string | null;
+  notes: string | null;
+  occurredAt: Date;
+  createdAt: Date;
+} & Record<string, unknown>;
+
 /** A `medical_history_entries` row (the current version, `effectiveTo` null). */
 export type FakeMedicalHistoryRow = {
   id: string;
@@ -1390,6 +1406,7 @@ export interface FakeState {
   appointments: FakeAppointmentRow[];
   drugs: FakeDrugRow[];
   drugBatches: FakeDrugBatchRow[];
+  drugStockMoves: FakeDrugStockMoveRow[];
   medicalHistory: FakeMedicalHistoryRow[];
   wards: FakeWardRow[];
   beds: FakeBedRow[];
@@ -1451,6 +1468,7 @@ export interface FakeSeed {
   appointments?: readonly FakeAppointmentRow[];
   drugs?: readonly FakeDrugRow[];
   drugBatches?: readonly FakeDrugBatchRow[];
+  drugStockMoves?: readonly FakeDrugStockMoveRow[];
   medicalHistory?: readonly FakeMedicalHistoryRow[];
   wards?: readonly FakeWardRow[];
   beds?: readonly FakeBedRow[];
@@ -3035,7 +3053,12 @@ export interface FakeDb {
       findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeMedicalHistoryRowWithPatient[]>;
     };
     drugBatch: {
-      findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeDrugBatchRowWithDrug[]>;
+      findMany(input: { where?: Row; orderBy?: unknown; include?: Row }): Promise<FakeDrugBatchRowWithDrug[]>;
+      findFirst(input: { where: Row }): Promise<FakeDrugBatchRow | null>;
+      upsert(input: { where: Row; create: Row; update: Row }): Promise<FakeDrugBatchRow>;
+    };
+    drugStockMove: {
+      create(input: { data: Row }): Promise<FakeDrugStockMoveRow>;
     };
     bed: {
       findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeBedRow[]>;
@@ -3252,6 +3275,7 @@ export function createFakeDb(): FakeDb {
     appointments: [],
     drugs: [],
     drugBatches: [],
+    drugStockMoves: [],
     medicalHistory: [],
     wards: [],
     beds: [],
@@ -4019,10 +4043,58 @@ export function createFakeDb(): FakeDb {
       },
     },
     drugBatch: {
-      findMany: ({ where = {}, orderBy }) => {
-        const withDrug = state.drugBatches.map((b) => withDrugRelations(b));
-        const filtered = withDrug.filter((b) => matchesWhere(b, where));
-        return Promise.resolve(sortRows(filtered, orderBy) as FakeDrugBatchRowWithDrug[]);
+    findMany: ({ where = {}, orderBy }) => {
+      const withDrug = state.drugBatches.map((b) => withDrugRelations(b));
+      const filtered = withDrug.filter((b) => matchesWhere(b, where));
+      return Promise.resolve(sortRows(filtered, orderBy) as FakeDrugBatchRowWithDrug[]);
+    },
+    findFirst: ({ where }) => {
+      const batch = state.drugBatches.find((candidate) => matchesWhere(candidate, where));
+      return Promise.resolve(batch === undefined ? null : { ...batch });
+    },
+    upsert: ({ where, create, update }) => {
+      const unique = where["facilityId_drugId_batchNo"] as Row | undefined;
+      const existing = state.drugBatches.find((candidate) =>
+        matchesWhere(candidate, unique ?? where),
+      );
+      if (existing) {
+        const increment = update["stock"] as { increment?: number } | undefined;
+        const patch = { ...update };
+        if (increment?.increment !== undefined) patch["stock"] = existing.stock + increment.increment;
+        applyData(existing, patch);
+        existing.updatedAt = new Date();
+        return Promise.resolve({ ...existing });
+      }
+      const row = {
+        ...fakeDrugBatch(),
+        ...create,
+        id: typeof create["id"] === "string" ? create["id"] : randomUUID(),
+        facilityId: typeof create["facilityId"] === "string" ? create["facilityId"] : "fac-1",
+      } as FakeDrugBatchRow;
+      state.drugBatches.push(row);
+      return Promise.resolve({ ...row });
+    },
+    },
+    drugStockMove: {
+      create: ({ data }) => {
+        const row = {
+          id: randomUUID(),
+          facilityId: "fac-1",
+          drugId: "",
+          batchId: null,
+          reason: "",
+          quantity: 0,
+          balanceAfter: null,
+          referenceType: null,
+          referenceId: null,
+          performedById: null,
+          notes: null,
+          occurredAt: new Date(),
+          createdAt: new Date(),
+          ...data,
+        } as FakeDrugStockMoveRow;
+        state.drugStockMoves.push(row);
+        return Promise.resolve(row);
       },
     },
     drug: {
@@ -4865,6 +4937,7 @@ export function createFakeDb(): FakeDb {
       state.appointments.length = 0;
       state.drugs.length = 0;
       state.drugBatches.length = 0;
+      state.drugStockMoves.length = 0;
       state.medicalHistory.length = 0;
       state.wards.length = 0;
       state.beds.length = 0;
@@ -4917,6 +4990,7 @@ export function createFakeDb(): FakeDb {
       state.appointments.push(...(seed.appointments ?? []));
       state.drugs.push(...(seed.drugs ?? []));
       state.drugBatches.push(...(seed.drugBatches ?? []));
+      state.drugStockMoves.push(...(seed.drugStockMoves ?? []));
       state.medicalHistory.push(...(seed.medicalHistory ?? []));
       state.wards.push(...(seed.wards ?? []));
       state.beds.push(...(seed.beds ?? []));

@@ -1,16 +1,14 @@
 /**
  * Pharmacy module — mounting point.
  *
- * §1.2's pharmacy read surface lands as two read-only routes (task "7.9 —
- * pharmacy"), mounted from `http/router.ts`:
+ * Pharmacy prescription reads and batch stock management, mounted from
+ * `http/router.ts`:
  *
  *   GET /api/v1/prescriptions
  *   GET /api/v1/drugs
  *
- * Two router factories, both guarded by `pharmacy:read`. `drugsRouter`
- * co-mounts with `directory`'s `drugBatchesRouter` under `/drugs`. The write
- * verbs (`pharmacy:write` and the dispense / stock permissions) are
- * deliberately absent — filling a prescription and running the stock ledger
- * land with the Pharmacy write flow; see `pharmacy.router.ts`.
+ * `drugsRouter` co-mounts with `directory`'s `drugBatchesRouter` under `/drugs`.
+ * Batch receipts are guarded by `pharmacy:manage_stock`; dispensing remains
+ * absent until its prescription, billing and stock writes can be atomic.
  */
 export { drugsRouter, prescriptionsRouter } from "./pharmacy.router.js";

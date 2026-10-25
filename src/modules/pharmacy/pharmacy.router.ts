@@ -1,5 +1,5 @@
 /**
- * Pharmacy routers — two paths, one permission.
+ * Pharmacy routers — prescription and batch-stock paths.
  *
  * §1.2's pharmacy read surface ships as per-path router factories so
  * `router.ts` mounts each explicitly:
@@ -19,12 +19,11 @@
  * inpatient module uses to share `/beds`. Directory's batches route is **not**
  * absorbed here; that handover is recorded in `BUILD_STATUS.md`.
  *
- * **Deliberately not here:** every write verb. `pharmacy:write`,
- * `pharmacy:administer`-style dispense and stock verbs guard nothing yet:
- * filling a prescription writes `prescriptions.state`, the cost / bill stamps
- * **and** a FEFO `drug_stock_moves` ledger entry together — a half-wired verb
- * is worse than an absent one. The frontend never sends `?state=`: the
- * pharmacy page's tabs filter the full list client-side.
+ * Stock receipts are atomic: they create or increment a batch and append a
+ * `drug_stock_moves` entry in the same tenant transaction. Dispensing remains
+ * deliberately absent until its prescription, billing and FEFO writes can be
+ * committed together. The frontend never sends `?state=`: the pharmacy page's
+ * prescription tabs filter the full list client-side.
  */
 import { Router } from "express";
 
@@ -32,8 +31,18 @@ import { PERMISSIONS } from "../../config/constants.js";
 import { requirePermission } from "../../http/middleware/require-permission.js";
 import { validate } from "../../http/middleware/validate.js";
 import { created, ok } from "../../http/response.js";
-import { createPrescription, listDrugs, listPrescriptions } from "./service.js";
-import { createPrescriptionSchema, prescriptionsQuerySchema } from "./schemas.js";
+import {
+  createPrescription,
+  listDrugs,
+  listPharmacyStock,
+  listPrescriptions,
+  receiveDrugStock,
+} from "./service.js";
+import {
+  createPrescriptionSchema,
+  prescriptionsQuerySchema,
+  receiveDrugStockSchema,
+} from "./schemas.js";
 
 /** `GET /api/v1/prescriptions` — optional `?patient=` (EMR id or patient UUID). */
 export function prescriptionsRouter(): Router {
@@ -64,5 +73,16 @@ export function drugsRouter(): Router {
   router.get("/", requirePermission(PERMISSIONS.PHARMACY_READ), async (_req, res) => {
     ok(res, await listDrugs());
   });
+  router.get("/batches/stock", requirePermission(PERMISSIONS.PHARMACY_READ), async (_req, res) => {
+    ok(res, await listPharmacyStock());
+  });
+  router.post(
+    "/batches/receipts",
+    requirePermission(PERMISSIONS.PHARMACY_MANAGE_STOCK),
+    validate({ body: receiveDrugStockSchema }),
+    async (req, res) => {
+      created(res, await receiveDrugStock(receiveDrugStockSchema.parse(req.body)));
+    },
+  );
   return router;
 }

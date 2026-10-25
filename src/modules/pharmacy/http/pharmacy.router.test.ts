@@ -62,6 +62,7 @@ const SESSION_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 const PRESCRIPTIONS = "/api/v1/prescriptions";
 const DRUGS = "/api/v1/drugs";
+const PHARMACY_DRUG_ID = "55555555-5555-4555-8555-555555555555";
 
 let passwordHash: string;
 
@@ -148,14 +149,13 @@ describe("GET /api/v1/prescriptions", () => {
     expect(res.status).toBe(403);
   });
 
-  it("answers 405 with Allow for a method the route never registers", async () => {
+  it("answers 403 when a read-only user tries to create a prescription", async () => {
     const { user, session } = seedPharmacy();
     const bearer = await bearerFor(user, session.id);
 
     const res = await request(app).post(PRESCRIPTIONS).set("Authorization", `Bearer ${bearer}`);
 
-    expect(res.status).toBe(405);
-    expect(res.get("Allow")).toContain("GET");
+    expect(res.status).toBe(403);
   });
 
   it("answers 422 for a ?patient= value that is neither EMR id nor UUID", async () => {
@@ -175,6 +175,128 @@ describe("GET /api/v1/drugs", () => {
   it("answers 401 for an anonymous request", async () => {
     const res = await request(app).get(DRUGS);
     expect(res.status).toBe(401);
+  });
+
+  describe("GET /api/v1/drugs/batches/stock", () => {
+    it("lists expired and empty batches for stock reconciliation", async () => {
+      const { user, session } = seedPharmacy();
+      db.state.drugs.push(fakeDrug({ id: PHARMACY_DRUG_ID, facilityId: FAC_1 }));
+      db.state.drugBatches.push(fakeDrugBatch({
+        id: "66666666-6666-4666-8666-666666666666",
+        facilityId: FAC_1,
+        drugId: PHARMACY_DRUG_ID,
+        batchNo: "EMPTY-01",
+        expiryDate: new Date("2020-06-30T00:00:00Z"),
+        stock: 0,
+      }));
+      const bearer = await bearerFor(user, session.id);
+
+      const res = await request(app)
+        .get(`${DRUGS}/batches/stock`)
+        .set("Authorization", `Bearer ${bearer}`);
+
+      expect(res.status).toBe(200);
+      expect(data<Array<{ batchNo: string; expiry: string; stock: number }>>(res)).toEqual([
+        expect.objectContaining({ batchNo: "EMPTY-01", expiry: "2020-06-30", stock: 0 }),
+      ]);
+    });
+  });
+
+  describe("POST /api/v1/drugs/batches/receipts", () => {
+    it("answers 401 for an anonymous request", async () => {
+      const res = await request(app).post(`${DRUGS}/batches/receipts`);
+      expect(res.status).toBe(401);
+    });
+
+    it("answers 403 without pharmacy:manage_stock", async () => {
+      const { user, session } = seedPharmacy();
+      const bearer = await bearerFor(user, session.id);
+
+      const res = await request(app)
+        .post(`${DRUGS}/batches/receipts`)
+        .set("Authorization", `Bearer ${bearer}`)
+        .send({ rows: [] });
+
+      expect(res.status).toBe(403);
+    });
+
+    it("receives stock into a batch and writes a stock-ledger row", async () => {
+      const { user, session } = login(staffFor("pharmacy:manage_stock"));
+      db.state.drugs.push(fakeDrug({ id: PHARMACY_DRUG_ID, facilityId: FAC_1 }));
+      const bearer = await bearerFor(user, session.id);
+
+      const res = await request(app)
+        .post(`${DRUGS}/batches/receipts`)
+        .set("Authorization", `Bearer ${bearer}`)
+        .send({
+          rows: [{
+            drugId: PHARMACY_DRUG_ID,
+            batchNo: "NEW-01",
+            expiry: "2030-06-30",
+            quantity: 25,
+            unitPrice: 120.5,
+            supplier: "Central supplier",
+            notes: "Delivery note 111",
+          }],
+        });
+
+      expect(res.status).toBe(201);
+      expect(data<{ received: Array<{ batchNo: string; balanceAfter: number }> }>(res).received).toEqual([
+        expect.objectContaining({ batchNo: "NEW-01", balanceAfter: 25 }),
+      ]);
+      expect(db.state.drugBatches).toHaveLength(1);
+      expect(db.state.drugBatches[0]).toMatchObject({
+        facilityId: FAC_1,
+        drugId: PHARMACY_DRUG_ID,
+        batchNo: "NEW-01",
+        stock: 25,
+        unitPrice: 120.5,
+        supplier: "Central supplier",
+      });
+      expect(db.state.drugStockMoves).toHaveLength(1);
+      expect(db.state.drugStockMoves[0]).toMatchObject({
+        facilityId: FAC_1,
+        drugId: PHARMACY_DRUG_ID,
+        batchId: db.state.drugBatches[0]?.id,
+        reason: "receipt",
+        quantity: 25,
+        balanceAfter: 25,
+        performedById: "u-1",
+        notes: "Delivery note 111",
+      });
+    });
+
+    it("adds receipts for an existing batch without replacing its balance", async () => {
+      const { user, session } = login(staffFor("pharmacy:manage_stock"));
+      db.state.drugs.push(fakeDrug({ id: PHARMACY_DRUG_ID, facilityId: FAC_1 }));
+      db.state.drugBatches.push(fakeDrugBatch({
+        id: "66666666-6666-4666-8666-666666666666",
+        facilityId: FAC_1,
+        drugId: PHARMACY_DRUG_ID,
+        batchNo: "EXISTING-01",
+        expiryDate: new Date("2030-06-30T00:00:00Z"),
+        stock: 12,
+      }));
+      const bearer = await bearerFor(user, session.id);
+
+      const res = await request(app)
+        .post(`${DRUGS}/batches/receipts`)
+        .set("Authorization", `Bearer ${bearer}`)
+        .send({
+          rows: [{
+            drugId: PHARMACY_DRUG_ID,
+            batchNo: "EXISTING-01",
+            expiry: "2030-06-30",
+            quantity: 8,
+            unitPrice: 125,
+          }],
+        });
+
+      expect(res.status).toBe(201);
+      expect(db.state.drugBatches).toHaveLength(1);
+      expect(db.state.drugBatches[0]?.stock).toBe(20);
+      expect(db.state.drugStockMoves[0]?.balanceAfter).toBe(20);
+    });
   });
 
   it("answers 405 with Allow for a method the route never registers", async () => {

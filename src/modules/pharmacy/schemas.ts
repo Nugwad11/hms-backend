@@ -155,4 +155,49 @@ export const createPrescriptionSchema = z.object({
   lines: z.array(prescriptionLineInputSchema).min(1),
   allergyAlert: z.string().trim().optional(),
 });
-export type CreatePrescriptionInput = z.infer<typeof createPrescriptionSchema>;
+export type CreatePrescriptionInput = z.infer<typeof createPrescriptionSchema>;
+
+const stockReceiptRowSchema = z.object({
+  drugId: z.uuid(),
+  batchNo: z.string().trim().min(1).max(80),
+  expiry: z.iso.date(),
+  quantity: z.coerce.number().int().positive().max(1_000_000),
+  unitPrice: z.coerce.number().min(0).max(1_000_000_000),
+  supplier: z.string().trim().max(160).nullable().optional(),
+  notes: z.string().trim().max(500).nullable().optional(),
+}).strict();
+
+/** A single receive or a CSV batch upload; each row creates a stock-ledger entry. */
+export const receiveDrugStockSchema = z.object({
+  rows: z.array(stockReceiptRowSchema).min(1).max(100),
+}).strict().superRefine(({ rows }, ctx) => {
+  const seen = new Set<string>();
+  rows.forEach((row, index) => {
+    const key = `${row.drugId}:${row.batchNo.toLocaleLowerCase()}`;
+    if (seen.has(key)) {
+      ctx.addIssue({
+        code: "custom",
+        message: "a drug and batch number may only appear once per upload",
+        path: ["rows", index, "batchNo"],
+      });
+    }
+    seen.add(key);
+  });
+});
+export type ReceiveDrugStockInput = z.infer<typeof receiveDrugStockSchema>;
+
+export interface PharmacyStockBatchWire {
+  id: string;
+  drugId: string;
+  generic: string;
+  brand: string;
+  strength: string;
+  unit: string;
+  batchNo: string;
+  expiry: string;
+  stock: number;
+  reserved: number;
+  unitPrice: number;
+  supplier: string | null;
+  receivedAt: string;
+}
