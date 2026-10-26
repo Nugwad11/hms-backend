@@ -82,3 +82,24 @@ export function findMedicalReports(
     include: medicalReportInclude,
   });
 }
+
+export function findPatientByEmrOrId(
+  tx: Tx,
+  facilityId: string,
+  patient: string,
+): Promise<{ id: string } | null> {
+  const isEmr = /^EMR\/\d{2}\/\d{2}\/\d{4}$/.test(patient);
+  return tx.patient.findFirst({
+    where: isEmr
+      ? { facilityId, emrId: patient, deletedAt: null }
+      : { facilityId, id: patient, deletedAt: null },
+    select: { id: true },
+  });
+}
+
+export function createMedicalReportRow(
+  tx: Tx,
+  data: Prisma.MedicalReportUncheckedCreateInput,
+): Promise<MedicalReportRow> {
+  return tx.medicalReport.create({ data, include: medicalReportInclude });
+}

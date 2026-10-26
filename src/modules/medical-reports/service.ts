@@ -24,10 +24,19 @@
  * their column/relation is absent, and an empty note array is omitted rather
  * than sent as `[]` — `?:` in `lib/types.ts` means absent.
  */
-import { requireFacilityId } from "../../platform/db/request-context.js";
-import { withReadTransaction } from "../../platform/db/transaction.js";
-import { findMedicalReports, type MedicalReportRow } from "./repository.js";
-import type { MedicalReportWire, MedicalReportsQuery } from "./schemas.js";
+import { ID_SERIES } from "../../config/constants.js";
+import { requireActor, requireFacilityId } from "../../platform/db/request-context.js";
+import { nextBusinessId, withReadTransaction, withTenantTransaction } from "../../platform/db/transaction.js";
+import { writeAudit } from "../../platform/audit/writer.js";
+import { formatBusinessId, newId } from "../../shared/ids.js";
+import { NotFoundError } from "../../platform/errors/index.js";
+import {
+  createMedicalReportRow,
+  findMedicalReports,
+  findPatientByEmrOrId,
+  type MedicalReportRow,
+} from "./repository.js";
+import type { CreateMedicalReportInput, MedicalReportWire, MedicalReportsQuery } from "./schemas.js";
 
 /** Patient EMR ids are `EMR/YY/MM/NNNN` — matches `patientEmrIdSchema`. */
 const PATIENT_EMR_ID = /^EMR\/\d{2}\/\d{2}\/\d{4}$/;
@@ -79,6 +88,55 @@ export function listMedicalReports(query: MedicalReportsQuery): Promise<MedicalR
         ...patientScope(query.patient),
       });
       return rows.map(toMedicalReportWire);
+    },
+    { facilityId },
+  );
+}
+
+export function createMedicalReport(input: CreateMedicalReportInput): Promise<MedicalReportWire> {
+  const actor = requireActor();
+  const facilityId = actor.facilityId;
+  return withTenantTransaction(
+    async (tx) => {
+    const patient = await findPatientByEmrOrId(tx, facilityId, input.patient);
+    if (!patient) throw new NotFoundError("Patient", input.patient);
+
+    const now = new Date();
+    const sequence = await nextBusinessId(
+      tx,
+      ID_SERIES.MEDICAL_REPORT.key,
+      ID_SERIES.MEDICAL_REPORT.period,
+      now,
+    );
+    const reportId = formatBusinessId(ID_SERIES.MEDICAL_REPORT, now, sequence);
+    const row = await createMedicalReportRow(tx, {
+      id: newId(),
+      facilityId,
+      reportId,
+      patientId: patient.id,
+      requestedById: actor.userId,
+      businessCentre: input.businessCentre,
+      medicalExam: input.medicalExam,
+      requestNote: input.requestNote || null,
+      referredBy: input.referredBy || null,
+      state: "Open",
+      requestedAt: now,
+    });
+
+    await writeAudit(tx, {
+      action: "medical_report.request_created",
+      entityType: "medical_report",
+      entityId: row.id,
+      businessId: reportId,
+      after: {
+        patientId: patient.id,
+        businessCentre: input.businessCentre,
+        medicalExam: input.medicalExam,
+        state: "Open",
+      },
+    });
+
+    return toMedicalReportWire(row);
     },
     { facilityId },
   );

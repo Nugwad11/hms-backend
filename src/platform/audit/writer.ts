@@ -90,6 +90,7 @@ export type AuditAction =
   | "nursing.fluid_recorded"
   | "nursing.special_event_recorded"
   | "laboratory.request_created"
+  | "medical_report.request_created"
   | "laboratory.specimen_taken"
   | "laboratory.specimen_received"
   | "laboratory.result_filled"

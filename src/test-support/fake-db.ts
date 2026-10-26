@@ -3223,6 +3223,7 @@ export interface FakeDb {
       findMany(
         input: { where?: Row; orderBy?: unknown; take?: number; include?: Row },
       ): Promise<FakeMedicalReportRowWithRelations[]>;
+      create(input: { data: Row; include?: Row }): Promise<FakeMedicalReportRowWithRelations>;
     };
     referral: {
       findMany(
@@ -4771,6 +4772,11 @@ export function createFakeDb(): FakeDb {
         const filtered = withRelations.filter((r) => matchesWhere(r, where));
         const ordered = sortRows(filtered, orderBy) as FakeMedicalReportRowWithRelations[];
         return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
+      },
+      create: ({ data, include }) => {
+        const row = fakeMedicalReport(data as Partial<FakeMedicalReportRow>);
+        state.medicalReports.push(row);
+        return Promise.resolve(withMedicalReportRelations(row, include));
       },
     },
     referral: {

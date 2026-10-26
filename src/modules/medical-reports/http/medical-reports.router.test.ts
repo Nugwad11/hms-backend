@@ -136,10 +136,61 @@ describe("GET /api/v1/medical-reports", () => {
     const { user, session } = seedReports();
     const bearer = await bearerFor(user, session.id);
 
-    const res = await request(app).post(PATH).set("Authorization", `Bearer ${bearer}`);
+    const res = await request(app).delete(PATH).set("Authorization", `Bearer ${bearer}`);
 
     expect(res.status).toBe(405);
     expect(res.get("Allow")).toContain("GET");
+    expect(res.get("Allow")).toContain("POST");
+  });
+
+  it("creates a report request for a selected patient with the write permission", async () => {
+    const user = staffFor("medical_reports:write");
+    const { session } = login(user);
+    db.state.patients.push(fakePatient({ facilityId: FAC_1 }));
+    const bearer = await bearerFor(user, session.id);
+
+    const res = await request(app)
+      .post(PATH)
+      .set("Authorization", `Bearer ${bearer}`)
+      .send({
+        patient: "EMR/16/05/0001",
+        businessCentre: "Occupational Health",
+        medicalExam: "Pre-employment medical examination",
+        requestNote: "Employer clearance requested",
+      });
+
+    expect(res.status).toBe(201);
+    expect(data<{
+      id: string;
+      patientEmrId: string;
+      patientName: string;
+      state: string;
+      requestNote: string;
+    }>(res)).toMatchObject({
+      id: expect.stringMatching(/^MR\/\d{2}\/\d{2}\/\d{4}$/),
+      patientEmrId: "EMR/16/05/0001",
+      patientName: "Amara Okonkwo",
+      state: "Open",
+      requestNote: "Employer clearance requested",
+    });
+    expect(db.state.medicalReports).toHaveLength(1);
+    expect(db.state.audit).toHaveLength(1);
+  });
+
+  it("requires medical_reports:write to create requests", async () => {
+    const { user, session } = seedReports();
+    const bearer = await bearerFor(user, session.id);
+
+    const res = await request(app)
+      .post(PATH)
+      .set("Authorization", `Bearer ${bearer}`)
+      .send({
+        patient: "EMR/16/05/0001",
+        businessCentre: "Occupational Health",
+        medicalExam: "Pre-employment medical examination",
+      });
+
+    expect(res.status).toBe(403);
   });
 
   it("answers 422 for a ?patient= value that is neither EMR id nor UUID", async () => {

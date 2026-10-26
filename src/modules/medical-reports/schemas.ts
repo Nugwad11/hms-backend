@@ -42,6 +42,18 @@ export const medicalReportsQuerySchema = z
 
 export type MedicalReportsQuery = z.infer<typeof medicalReportsQuerySchema>;
 
+export const createMedicalReportSchema = z
+  .object({
+    patient: z.union([patientEmrIdSchema, z.uuid()]),
+    businessCentre: z.string().trim().min(1).max(200),
+    medicalExam: z.string().trim().min(1).max(200),
+    requestNote: z.string().trim().max(2000).optional(),
+    referredBy: z.string().trim().max(200).optional(),
+  })
+  .strict();
+
+export type CreateMedicalReportInput = z.infer<typeof createMedicalReportSchema>;
+
 /* ------------------------------------------------------------- wire shapes */
 
 /** The contract's `state` union, verbatim. */
