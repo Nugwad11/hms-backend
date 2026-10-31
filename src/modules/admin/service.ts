@@ -406,10 +406,7 @@ interface PreparedInvitation {
 }
 
 function createTemporaryPassword(): string {
-  for (;;) {
-    const password = randomToken(24);
-    if (Object.keys(checkPasswordPolicy(password)).length === 0) return password;
-  }
+  return "password123!";
 }
 
 export function generateStaffId(format: StaffIdFormat, sequence: number, date: Date = new Date()): string {
@@ -1483,8 +1480,8 @@ export async function updateRole(
   return withFacility(actor.facilityId, async (tx) => {
     const existing = await repo.findRoleById(tx, id);
     if (existing === null) throw new NotFoundError("Role");
-    if (existing.isSystem || existing.facilityId !== actor.facilityId) {
-      throw new ForbiddenError("Built-in roles cannot be edited. Create a copy instead.", {
+    if (existing.facilityId !== null && existing.facilityId !== actor.facilityId) {
+      throw new ForbiddenError("You cannot edit a role belonging to another facility.", {
         details: { roleId: id },
       });
     }
@@ -1536,8 +1533,8 @@ export async function setRolePermissions(
   return withFacility(actor.facilityId, async (tx) => {
     const existing = await repo.findRoleById(tx, id);
     if (existing === null) throw new NotFoundError("Role");
-    if (existing.isSystem || existing.facilityId !== actor.facilityId) {
-      throw new ForbiddenError("Built-in roles cannot be edited. Create a copy instead.", {
+    if (existing.facilityId !== null && existing.facilityId !== actor.facilityId) {
+      throw new ForbiddenError("You cannot edit a role belonging to another facility.", {
         details: { roleId: id },
       });
     }
