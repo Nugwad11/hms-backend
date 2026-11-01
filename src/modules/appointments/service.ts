@@ -195,6 +195,47 @@ export async function createAppointment(input: AppointmentCreateInput): Promise<
       },
     });
 
+    // Check for core assigned consultation fee and raise a BillLine if configured
+    try {
+      const facility = await tx.facility.findUnique({
+        where: { id: facilityId },
+        select: { settings: true },
+      });
+      const settings = (facility?.settings && typeof facility.settings === "object" ? facility.settings : {}) as Record<string, unknown>;
+      const feeAssignments = (settings.feeAssignments && typeof settings.feeAssignments === "object" ? settings.feeAssignments : {}) as Record<string, unknown>;
+      const isSpecialist = input.appointmentType === "Specialist" || (Boolean(input.department) && /specialist/i.test(input.department!));
+      const feeId = (isSpecialist ? (feeAssignments.consultationSpecialistFee ?? feeAssignments.consultationGopdFee) : (feeAssignments.consultationGopdFee ?? feeAssignments.consultationSpecialistFee)) as string | undefined;
+      if (typeof feeId === "string") {
+        const feeItem = await tx.feeItem.findFirst({
+          where: { facilityId, id: feeId, active: true },
+        });
+        if (feeItem) {
+          const feePrice = typeof feeItem.unitPrice === "number" ? feeItem.unitPrice : Number(feeItem.unitPrice);
+          await tx.billLine.create({
+            data: {
+              id: randomUUID(),
+              facilityId,
+              patientId: patient.id,
+              clinicId: input.clinicId ?? null,
+              category: feeItem.category,
+              serviceCentre: feeItem.groupName || input.department || "Consultation",
+              description: `Consultation Fee: ${feeItem.name}`,
+              quantity: 1,
+              unitPrice: feePrice,
+              discount: 0,
+              amount: feePrice,
+              orderedAt: startsAt,
+              billed: false,
+              sourceType: "Appointment",
+              sourceId: created.id,
+            },
+          });
+        }
+      }
+    } catch (err) {
+      console.warn("Failed to automatically raise appointment consultation fee bill line:", err);
+    }
+
     const saved = await tx.appointment.findFirst({
       where: { id: created.id },
       include: appointmentInclude,

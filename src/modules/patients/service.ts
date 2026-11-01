@@ -210,6 +210,7 @@ export function searchPatients(query: PatientSearchQuery): Promise<PatientSearch
 
 /* ----------------------------------------------------------- patient creation */
 
+import crypto from "node:crypto";
 import { ID_SERIES } from "../../config/constants.js";
 import { formatBusinessId } from "../../shared/ids.js";
 import { nextBusinessId, withTenantTransaction } from "../../platform/db/transaction.js";
@@ -275,6 +276,45 @@ export function createPatient(input: CreatePatientInput): Promise<PatientWire> {
         },
         now,
       );
+
+      // Check for core assigned registration fee and raise a BillLine if configured
+      try {
+        const facility = await tx.facility.findUnique({
+          where: { id: facilityId },
+          select: { settings: true },
+        });
+        const settings = (facility?.settings && typeof facility.settings === "object" ? facility.settings : {}) as Record<string, unknown>;
+        const feeAssignments = (settings.feeAssignments && typeof settings.feeAssignments === "object" ? settings.feeAssignments : {}) as Record<string, unknown>;
+        const regFeeId = typeof feeAssignments.registrationFee === "string" ? feeAssignments.registrationFee : null;
+        if (regFeeId) {
+          const feeItem = await tx.feeItem.findFirst({
+            where: { facilityId, id: regFeeId, active: true },
+          });
+          if (feeItem) {
+            const feePrice = typeof feeItem.unitPrice === "number" ? feeItem.unitPrice : Number(feeItem.unitPrice);
+            await tx.billLine.create({
+              data: {
+                id: crypto.randomUUID(),
+                facilityId,
+                patientId: row.id,
+                category: feeItem.category,
+                serviceCentre: feeItem.groupName || "Health Information Management (HIM)",
+                description: `Patient Registration Fee: ${feeItem.name}`,
+                quantity: 1,
+                unitPrice: feePrice,
+                discount: 0,
+                amount: feePrice,
+                orderedAt: now,
+                billed: false,
+                sourceType: "PatientRegistration",
+                sourceId: row.id,
+              },
+            });
+          }
+        }
+      } catch (err) {
+        console.warn("Failed to automatically raise registration fee bill line:", err);
+      }
 
       return toPatientWire(row);
     },

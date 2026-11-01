@@ -1,14 +1,9 @@
 /**
  * Fees HTTP contract tests.
  *
- * The four routes run over the real router: `GET /fees` behind `billing:read`,
- * and `POST` / `PATCH` / `DELETE /fees` behind `billing:write`. The gate table
- * proves no route registered itself outside its permission or forgot its
- * `validate`; the per-route tests then check what the wire adds over the service
- * suite — the `{ data }` envelope, the `Location` header, the problem documents.
- *
- * Borrows the auth scaffolding from the other module suites: `staffFor` grants
- * exactly one permission, `bearerFor` mints a token whose fingerprint matches it.
+ * The routes run over the real router: `GET /fees` & `GET /fees/assignments`
+ * behind `billing:read`, and `POST` / `PATCH` / `DELETE /fees` & `PUT /fees/assignments`
+ * behind `billing:write`.
  */
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
@@ -22,6 +17,7 @@ import type * as PrismaModule from "../../platform/db/prisma.js";
 import { data, problem } from "../../test-support/http.js";
 import {
   db,
+  fakeFacilityRow,
   fakeFeeItem,
   fakeMembership,
   fakeSession,
@@ -74,9 +70,8 @@ function staffFor(...permissions: string[]): FakeUser {
   });
 }
 
-/** A bearer token for `user` at `FAC_1`, `pv` matching its seeded permissions. */
-function bearerFor(user: FakeUser, sessionId: string): Promise<string> {
-  const roleKeys = user.roleBindings.flatMap((b) => (b.role ? [b.role.key] : []));
+async function bearerFor(user: FakeUser, sessionId = SESSION_ID): Promise<string> {
+  const roleKeys = user.roleBindings.map((b) => b.role?.key ?? "staff");
   const granted = user.roleBindings.flatMap((b) =>
     (b.role?.rolePermissions ?? []).map((rp) => rp.permission.key),
   );
@@ -99,6 +94,7 @@ function login(user: FakeUser, sessionId = SESSION_ID) {
     users: [user],
     memberships: [fakeMembership("u-1", FAC_1, { isDefault: true })],
     sessions: [session],
+    facilities: [fakeFacilityRow({ id: FAC_1, settings: {} })],
   });
   return { user, session };
 }
@@ -119,27 +115,30 @@ describe("fees route guards", () => {
   });
 
   it("answers 403 for a user without billing:read", async () => {
-    const { user, session } = login(staffFor("dashboard:read"));
+    const { user, session } = login(staffFor("patients:read"));
     const bearer = await bearerFor(user, session.id);
 
-    const res = await request(app).get("/api/v1/fees").set("Authorization", `Bearer ${bearer}`);
+    const res = await request(app)
+      .get("/api/v1/fees")
+      .set("Authorization", `Bearer ${bearer}`);
 
     expect(res.status).toBe(403);
+    expect(problem(res).code).toBe("forbidden");
   });
 
-  it("answers 403 for a read-only user creating an item", async () => {
+  it("answers 403 for a user without billing:write attempting POST", async () => {
     const { user, session } = login(staffFor("billing:read"));
     const bearer = await bearerFor(user, session.id);
 
     const res = await request(app)
       .post("/api/v1/fees")
       .set("Authorization", `Bearer ${bearer}`)
-      .send({ code: "X", name: "X", category: "Misc", unitPrice: 1 });
+      .send({ code: "CONSULT", name: "Consultation", category: "Misc", unitPrice: 5000 });
 
     expect(res.status).toBe(403);
   });
 
-  it("answers 422 for a malformed :id param", async () => {
+  it("answers 422 for an invalid id parameter", async () => {
     const { user, session } = seedWriter();
     const bearer = await bearerFor(user, session.id);
 
@@ -155,7 +154,7 @@ describe("fees route guards", () => {
 /* ----------------------------------------------------------------- list */
 
 describe("GET /fees", () => {
-  it("returns the price list with money as a number", async () => {
+  it("returns the price list in display order with no-store cache headers", async () => {
     const { user, session } = seedWriter();
     const bearer = await bearerFor(user, session.id);
 
@@ -179,7 +178,7 @@ describe("GET /fees", () => {
     ]);
   });
 
-  it("filters by ?category= and ?active=", async () => {
+  it("filters by category and active status", async () => {
     const { user, session } = seedWriter();
     db.state.feeItems.push(
       fakeFeeItem({ id: "fee-2", facilityId: FAC_1, code: "BED", category: "Nursing", active: false }),
@@ -194,7 +193,7 @@ describe("GET /fees", () => {
     expect(data<Array<{ code: string }>>(res).map((r) => r.code)).toEqual(["BED"]);
   });
 
-  it("keeps another facility's items off the list", async () => {
+  it("excludes another facility's items", async () => {
     const { user, session } = seedWriter();
     db.state.feeItems.push(fakeFeeItem({ id: "fee-2", facilityId: "fac-2", code: "OTHER" }));
     const bearer = await bearerFor(user, session.id);
@@ -206,27 +205,71 @@ describe("GET /fees", () => {
   });
 });
 
+/* ------------------------------------------------------------- assignments */
+
+describe("GET & PUT /fees/assignments", () => {
+  it("retrieves and updates core fee assignments", async () => {
+    const { user, session } = seedWriter();
+    const bearer = await bearerFor(user, session.id);
+
+    // Initial read
+    const getRes = await request(app)
+      .get("/api/v1/fees/assignments")
+      .set("Authorization", `Bearer ${bearer}`);
+
+    expect(getRes.status).toBe(200);
+    const getBody = data<{ assignments: Record<string, string | null> }>(getRes);
+    expect(getBody.assignments.registrationFee).toBeNull();
+
+    // Update assignment to FEE_ID
+    const putRes = await request(app)
+      .put("/api/v1/fees/assignments")
+      .set("Authorization", `Bearer ${bearer}`)
+      .send({ registrationFeeId: FEE_ID });
+
+    expect(putRes.status).toBe(200);
+    const putBody = data<{ assignments: Record<string, string | null>; resolvedFees: Record<string, { id: string } | null> }>(putRes);
+    expect(putBody.assignments.registrationFee).toBe(FEE_ID);
+    expect(putBody.resolvedFees.registrationFee?.id).toBe(FEE_ID);
+
+    // Verify GET /fees now annotates the fee item with assignedTo
+    const listRes = await request(app)
+      .get("/api/v1/fees")
+      .set("Authorization", `Bearer ${bearer}`);
+
+    expect(listRes.status).toBe(200);
+    const listBody = data<Array<{ id: string; assignedTo?: string[] }>>(listRes);
+    expect(listBody[0]?.assignedTo).toContain("registrationFee");
+  });
+});
+
 /* ---------------------------------------------------------------- create */
 
 describe("POST /fees", () => {
-  it("creates an item and echoes it with a Location header", async () => {
+  it("creates an item and answers 201 with Location header", async () => {
     const { user, session } = login(staffFor("billing:write"));
     const bearer = await bearerFor(user, session.id);
 
     const res = await request(app)
       .post("/api/v1/fees")
       .set("Authorization", `Bearer ${bearer}`)
-      .send({ code: "BED", name: "Bedspace (per day)", category: "Nursing", unitPrice: 12000 });
+      .send({
+        code: "DRUG-PARA",
+        name: "Paracetamol 500mg tab",
+        category: "Drug",
+        groupName: "Oral Analgesic",
+        unitPrice: 150,
+      });
 
     expect(res.status).toBe(201);
-    const row = data<{ id: string; code: string; active: boolean }>(res);
-    expect(row.code).toBe("BED");
-    expect(row.active).toBe(true);
-    expect(res.get("Location")).toBe(`/api/v1/fees/${row.id}`);
-    expect(db.state.feeItems).toHaveLength(1);
+    expect(res.headers.location).toMatch(/\/api\/v1\/fees\/[0-9a-f-]{36}$/);
+    const created = data<{ code: string; unitPrice: number; active: boolean }>(res);
+    expect(created.code).toBe("DRUG-PARA");
+    expect(created.unitPrice).toBe(150);
+    expect(created.active).toBe(true);
   });
 
-  it("answers 409 for a duplicate code", async () => {
+  it("answers 409 for a duplicate code in the same facility", async () => {
     const { user, session } = seedWriter();
     const bearer = await bearerFor(user, session.id);
 

@@ -1,25 +1,16 @@
 /**
  * Fees — wire schemas.
  *
- * A facility's billable price list (§1.2's fees surface). The catalogue is a
+ * A facility's billable price list (A 1.2's fees surface). The catalogue is a
  * single model, `FeeItem`, so this module is a plain CRUD resource and the shapes
  * here are the whole contract:
  *
- *   GET    /api/v1/fees        — the price list, `?category=`, `?active=`, `?search=`
- *   POST   /api/v1/fees        — add an item
- *   PATCH  /api/v1/fees/:id    — edit one
- *   DELETE /api/v1/fees/:id    — remove one
- *
- * Two rules carry over from the admin module:
- *
- *   1. **Bodies are `.strict()`.** A bookkeeper typing `unitprice` instead of
- *      `unitPrice` gets a 422 naming the field, not a silent zero.
- *   2. **Queries are `.strip()`.** A stale link sending an unknown filter key is
- *      tolerated.
- *
- * `category` is constrained to the seven `BILLING_CATEGORIES`, because the
- * write-path copies a fee item's category straight onto the `BillLine` it
- * raises — a typo here would produce a charge the billing tabs cannot file.
+ *   GET    /api/v1/fees             — the price list, `?category=`, `?active=`, `?search=`
+ *   GET    /api/v1/fees/assignments — core system fee mappings (registration fee, consultation, etc.)
+ *   PUT    /api/v1/fees/assignments — update core system fee mappings
+ *   POST   /api/v1/fees             — add an item
+ *   PATCH  /api/v1/fees/:id         — edit one
+ *   DELETE /api/v1/fees/:id         — remove one
  */
 import { z } from "zod";
 
@@ -29,6 +20,82 @@ import { BILLING_CATEGORIES, type BillingCategory } from "../../config/constants
 export const feeCategorySchema = z.enum(BILLING_CATEGORIES);
 
 export type FeeCategory = BillingCategory;
+
+/* ---------------------------------------------------- core fee assignments */
+
+export const CORE_SYSTEM_FEE_KEYS = [
+  "registrationFee",
+  "consultationGopdFee",
+  "consultationSpecialistFee",
+  "emergencyTriageFee",
+  "inpatientAdmissionFee",
+  "dailyBedChargeFee",
+  "cardRenewalFee",
+] as const;
+
+export type CoreSystemFeeKey = (typeof CORE_SYSTEM_FEE_KEYS)[number];
+
+export const CORE_SYSTEM_FEE_METADATA: Record<
+  CoreSystemFeeKey,
+  { label: string; description: string; defaultCategory: FeeCategory; defaultGroup: string }
+> = {
+  registrationFee: {
+    label: "Patient Registration Fee",
+    description: "Automatically billed upon registering a new hospital patient and opening a medical record.",
+    defaultCategory: "Misc",
+    defaultGroup: "Records & HIM",
+  },
+  consultationGopdFee: {
+    label: "General Consultation (GOPD)",
+    description: "Standard clinic consultation fee for general outpatient and primary care doctor encounters.",
+    defaultCategory: "Misc",
+    defaultGroup: "General Outpatient (GOPD)",
+  },
+  consultationSpecialistFee: {
+    label: "Specialist Consultation Fee",
+    description: "Tariff for senior consultant and specialist clinical reviews (e.g., Surgery, Pediatrics, O&G).",
+    defaultCategory: "Misc",
+    defaultGroup: "Specialist Clinics",
+  },
+  emergencyTriageFee: {
+    label: "Emergency & Triage Fee",
+    description: "Applied on arrival at Emergency / Accident & Emergency for acute triage and stabilization.",
+    defaultCategory: "Misc",
+    defaultGroup: "Emergency (A&E)",
+  },
+  inpatientAdmissionFee: {
+    label: "Inpatient Admission Processing Fee",
+    description: "Administrative and baseline clinical fee charged when formalizing a patient ward admission.",
+    defaultCategory: "Misc",
+    defaultGroup: "Inpatient Care",
+  },
+  dailyBedChargeFee: {
+    label: "Daily Bed & Accommodation Fee",
+    description: "Base daily ward bed accommodation charge per day spent in general ward.",
+    defaultCategory: "Misc",
+    defaultGroup: "Wards & Nursing",
+  },
+  cardRenewalFee: {
+    label: "Hospital Card / File Renewal",
+    description: "Periodic or annual hospital card validation and archive file retrieval fee.",
+    defaultCategory: "Misc",
+    defaultGroup: "Records & HIM",
+  },
+};
+
+export const updateFeeAssignmentsSchema = z
+  .object({
+    registrationFeeId: z.string().uuid().nullable().optional(),
+    consultationGopdFeeId: z.string().uuid().nullable().optional(),
+    consultationSpecialistFeeId: z.string().uuid().nullable().optional(),
+    emergencyTriageFeeId: z.string().uuid().nullable().optional(),
+    inpatientAdmissionFeeId: z.string().uuid().nullable().optional(),
+    dailyBedChargeFeeId: z.string().uuid().nullable().optional(),
+    cardRenewalFeeId: z.string().uuid().nullable().optional(),
+  })
+  .strict();
+
+export type UpdateFeeAssignmentsInput = z.infer<typeof updateFeeAssignmentsSchema>;
 
 /* --------------------------------------------------------------- bodies */
 
@@ -48,9 +115,10 @@ const feeItemFields = {
   unitPrice: z.coerce.number().min(0).max(1_000_000_000),
   active: z.boolean().optional(),
   sortOrder: z.coerce.number().int().min(0).max(100_000).optional(),
+  assignedCoreKey: z.enum(CORE_SYSTEM_FEE_KEYS).nullable().optional(),
 };
 
-/** `POST /fees` — every field but the three optional ones is required. */
+/** `POST /fees` — every field but the optional ones is required. */
 export const createFeeItemSchema = z.object(feeItemFields).strict();
 
 export type CreateFeeItemInput = z.infer<typeof createFeeItemSchema>;
@@ -68,16 +136,6 @@ export type UpdateFeeItemInput = z.infer<typeof updateFeeItemSchema>;
 
 /* --------------------------------------------------------------- queries */
 
-/**
- * `GET /fees` — optional `?category=`, `?active=` and `?search=`.
- *
- * `active` arrives as the string `"true"` / `"false"`, so it is parsed as those
- * two literals rather than through `z.coerce.boolean()`: `Boolean("false")` is
- * `true`, which would return the inactive rows a caller asked to exclude. The
- * preprocess makes the schema idempotent, which `validate` requires — the
- * middleware swaps its parsed output into `req.query` before the handler
- * re-parses.
- */
 export const listFeeItemsQuerySchema = z
   .object({
     category: feeCategorySchema.optional(),
@@ -109,6 +167,12 @@ export interface FeeItemWire {
   unitPrice: number;
   active: boolean;
   sortOrder: number;
+  assignedTo?: CoreSystemFeeKey[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface FeeAssignmentsWire {
+  assignments: Record<CoreSystemFeeKey, string | null>;
+  resolvedFees: Record<CoreSystemFeeKey, FeeItemWire | null>;
 }

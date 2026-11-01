@@ -3,13 +3,10 @@
  *
  * Mounted inside the authenticated group, so `authenticate` + `requireTenant`
  * have already run and every handler may assume an actor with a facility. Each
- * route states its own permission (§ADR-005 layer one).
+ * route states its own permission (A ADR-005 layer one).
  *
- *   `billing:read`  — listing the price list
- *   `billing:write` — adding, editing and removing items
- *
- * `billing:write` is already held by the billing officer and the receptionist, so
- * a cashier who may raise an invoice can maintain the price list it draws from.
+ *   `billing:read`  — listing the price list & assignments
+ *   `billing:write` — adding, editing, removing items & updating core assignments
  */
 import { Router, type Request } from "express";
 
@@ -25,6 +22,7 @@ import {
   createFeeItemSchema,
   feeItemIdParam,
   listFeeItemsQuerySchema,
+  updateFeeAssignmentsSchema,
   updateFeeItemSchema,
 } from "./schemas.js";
 
@@ -39,6 +37,38 @@ function facts(req: Request): service.FeesRequestContext {
 
 export function feesRouter(): Router {
   const router = Router();
+
+  /* ------------------------------------------------ core fee assignments */
+
+  router.get(
+    "/assignments",
+    requirePermission(PERMISSIONS.BILLING_READ),
+    async (_req, res) => {
+      ok(res, await service.getFeeAssignments());
+    },
+  );
+
+  router.put(
+    "/assignments",
+    requirePermission(PERMISSIONS.BILLING_WRITE),
+    requireJsonBody,
+    validate({ body: updateFeeAssignmentsSchema }),
+    async (req, res) => {
+      ok(res, await service.updateFeeAssignments(updateFeeAssignmentsSchema.parse(req.body), facts(req)));
+    },
+  );
+
+  router.patch(
+    "/assignments",
+    requirePermission(PERMISSIONS.BILLING_WRITE),
+    requireJsonBody,
+    validate({ body: updateFeeAssignmentsSchema }),
+    async (req, res) => {
+      ok(res, await service.updateFeeAssignments(updateFeeAssignmentsSchema.parse(req.body), facts(req)));
+    },
+  );
+
+  /* ------------------------------------------------ master price catalogue */
 
   router.get(
     "/",

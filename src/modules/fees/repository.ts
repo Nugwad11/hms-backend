@@ -1,7 +1,7 @@
 /**
  * Fees — repository. Prisma queries and nothing else.
  *
- * §4.2 as everywhere: this file holds queries, never a transaction and never a
+ * A 4.2 as everywhere: this file holds queries, never a transaction and never a
  * decision. `FeeItem` is tenant-scoped, so the Prisma extension injects
  * `facilityId`; every read is `findFirst` (never `findUnique`, which the
  * extension cannot wrap) and every write carries the facility in its `where`.
@@ -80,4 +80,55 @@ export async function updateFeeItem(
 
 export async function deleteFeeItem(tx: Tx, id: string): Promise<void> {
   await tx.feeItem.delete({ where: { id } });
+}
+
+/* ---------------------------------------------------- facility fee assignments */
+
+export async function getFacilityFeeAssignments(
+  tx: Tx,
+  facilityId: string,
+): Promise<Record<string, string | null>> {
+  const facility = await tx.facility.findUnique({
+    where: { id: facilityId },
+    select: { settings: true },
+  });
+  const settings = (facility?.settings && typeof facility.settings === "object" ? facility.settings : {}) as Record<string, unknown>;
+  const raw = (settings.feeAssignments && typeof settings.feeAssignments === "object" ? settings.feeAssignments : {}) as Record<string, unknown>;
+  const out: Record<string, string | null> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === "string" && v.length > 0) out[k] = v;
+    else out[k] = null;
+  }
+  return out;
+}
+
+export async function updateFacilityFeeAssignments(
+  tx: Tx,
+  facilityId: string,
+  assignments: Record<string, string | null>,
+): Promise<Record<string, string | null>> {
+  const facility = await tx.facility.findUnique({
+    where: { id: facilityId },
+    select: { settings: true },
+  });
+  const settings = (facility?.settings && typeof facility.settings === "object" ? facility.settings : {}) as Record<string, unknown>;
+  const current = (settings.feeAssignments && typeof settings.feeAssignments === "object" ? settings.feeAssignments : {}) as Record<string, unknown>;
+  const merged = { ...current, ...assignments };
+
+  await tx.facility.update({
+    where: { id: facilityId },
+    data: {
+      settings: {
+        ...settings,
+        feeAssignments: merged,
+      } as Prisma.InputJsonValue,
+    },
+  });
+
+  const out: Record<string, string | null> = {};
+  for (const [k, v] of Object.entries(merged)) {
+    if (typeof v === "string" && v.length > 0) out[k] = v;
+    else out[k] = null;
+  }
+  return out;
 }

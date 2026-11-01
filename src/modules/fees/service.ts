@@ -1,7 +1,7 @@
 /**
  * Fees — service. Every rule about *who may do what* and *when*.
  *
- * §4.2: the repository holds queries, this holds decisions. Three rules shape it:
+ * A 4.2: the repository holds queries, this holds decisions. Three rules shape it:
  *
  *   1. **Permission and tenant are asserted here, not only at the router.** A job
  *      or a script must get the same answer. `requireActor()` supplies the actor
@@ -27,12 +27,16 @@ import { withReadTransaction, withTenantTransaction, type Tx } from "../../platf
 import { ConflictError, NotFoundError } from "../../platform/errors/index.js";
 import { newId } from "../../shared/ids.js";
 import * as repo from "./repository.js";
-import type {
-  CreateFeeItemInput,
-  FeeCategory,
-  FeeItemWire,
-  ListFeeItemsQuery,
-  UpdateFeeItemInput,
+import {
+  CORE_SYSTEM_FEE_KEYS,
+  type CoreSystemFeeKey,
+  type CreateFeeItemInput,
+  type FeeAssignmentsWire,
+  type FeeCategory,
+  type FeeItemWire,
+  type ListFeeItemsQuery,
+  type UpdateFeeAssignmentsInput,
+  type UpdateFeeItemInput,
 } from "./schemas.js";
 
 const P = PERMISSIONS;
@@ -60,8 +64,7 @@ export function contextFromRequest(input: {
 
 /**
  * Runs `fn` in a transaction whose tenant is `facilityId`, inside a request
- * context. A local copy of the admin module's helper — importing it across
- * modules would make one module's internals another's dependency (§4.3).
+ * context.
  */
 function withFacility<T>(facilityId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
   const ambient = getContext();
@@ -92,7 +95,7 @@ function toMoney(value: Prisma.Decimal | number): number {
   return typeof value === "number" ? value : value.toNumber();
 }
 
-function toWire(row: repo.FeeItemRow): FeeItemWire {
+export function toWire(row: repo.FeeItemRow, assignedKeys?: CoreSystemFeeKey[]): FeeItemWire {
   return {
     id: row.id,
     code: row.code,
@@ -102,6 +105,7 @@ function toWire(row: repo.FeeItemRow): FeeItemWire {
     unitPrice: toMoney(row.unitPrice),
     active: row.active,
     sortOrder: row.sortOrder,
+    ...(assignedKeys && assignedKeys.length > 0 ? { assignedTo: assignedKeys } : {}),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -124,14 +128,169 @@ function listWhere(facilityId: string, query: ListFeeItemsQuery): Prisma.FeeItem
 
 /* -------------------------------------------------------------- use-cases */
 
-/** `GET /api/v1/fees` — the price list, display order. */
+/** `GET /api/v1/fees` — the price list, display order with core assignment annotations. */
 export function listFeeItems(query: ListFeeItemsQuery): Promise<FeeItemWire[]> {
   const actor = requireActor();
   assertPermission(actor.permissions, P.BILLING_READ);
 
   return withReadTransaction(async (tx) => {
-    const rows = await repo.listFeeItems(tx, listWhere(actor.facilityId, query));
-    return rows.map(toWire);
+    const [rows, assignments] = await Promise.all([
+      repo.listFeeItems(tx, listWhere(actor.facilityId, query)),
+      repo.getFacilityFeeAssignments(tx, actor.facilityId),
+    ]);
+
+    // Build reverse map from feeItemId -> CoreSystemFeeKey[]
+    const keysByItemId = new Map<string, CoreSystemFeeKey[]>();
+    for (const key of CORE_SYSTEM_FEE_KEYS) {
+      const assignedId = assignments[key];
+      if (assignedId) {
+        const existing = keysByItemId.get(assignedId) ?? [];
+        existing.push(key);
+        keysByItemId.set(assignedId, existing);
+      }
+    }
+
+    return rows.map((r) => toWire(r, keysByItemId.get(r.id)));
+  });
+}
+
+/** `GET /api/v1/fees/assignments` — core system fee mappings. */
+export function getFeeAssignments(): Promise<FeeAssignmentsWire> {
+  const actor = requireActor();
+  assertPermission(actor.permissions, P.BILLING_READ);
+
+  return withReadTransaction(async (tx) => {
+    const raw = await repo.getFacilityFeeAssignments(tx, actor.facilityId);
+    const assignments: Record<CoreSystemFeeKey, string | null> = {
+      registrationFee: raw["registrationFee"] ?? null,
+      consultationGopdFee: raw["consultationGopdFee"] ?? null,
+      consultationSpecialistFee: raw["consultationSpecialistFee"] ?? null,
+      emergencyTriageFee: raw["emergencyTriageFee"] ?? null,
+      inpatientAdmissionFee: raw["inpatientAdmissionFee"] ?? null,
+      dailyBedChargeFee: raw["dailyBedChargeFee"] ?? null,
+      cardRenewalFee: raw["cardRenewalFee"] ?? null,
+    };
+
+    const feeIds = Object.values(assignments).filter((id): id is string => typeof id === "string" && id.length > 0);
+    const rows = feeIds.length > 0
+      ? await tx.feeItem.findMany({ where: { facilityId: actor.facilityId, id: { in: feeIds } } })
+      : [];
+    const feeRowById = new Map<string, repo.FeeItemRow>(rows.map((r) => [r.id, r]));
+
+    const resolvedFees: Record<CoreSystemFeeKey, FeeItemWire | null> = {
+      registrationFee: null,
+      consultationGopdFee: null,
+      consultationSpecialistFee: null,
+      emergencyTriageFee: null,
+      inpatientAdmissionFee: null,
+      dailyBedChargeFee: null,
+      cardRenewalFee: null,
+    };
+
+    for (const key of CORE_SYSTEM_FEE_KEYS) {
+      const id = assignments[key];
+      if (id) {
+        const row = feeRowById.get(id);
+        if (row) resolvedFees[key] = toWire(row, [key]);
+      }
+    }
+
+    return { assignments, resolvedFees };
+  });
+}
+
+/** `PUT /api/v1/fees/assignments` — update core system fee mappings. */
+export function updateFeeAssignments(
+  input: UpdateFeeAssignmentsInput,
+  ctx: FeesRequestContext,
+): Promise<FeeAssignmentsWire> {
+  const actor = requireActor();
+  assertPermission(actor.permissions, P.BILLING_WRITE);
+
+  return withFacility(actor.facilityId, async (tx) => {
+    const before = await repo.getFacilityFeeAssignments(tx, actor.facilityId);
+
+    // Validate that every provided non-null fee ID exists in this facility
+    const idsToValidate: string[] = [];
+    if (input.registrationFeeId) idsToValidate.push(input.registrationFeeId);
+    if (input.consultationGopdFeeId) idsToValidate.push(input.consultationGopdFeeId);
+    if (input.consultationSpecialistFeeId) idsToValidate.push(input.consultationSpecialistFeeId);
+    if (input.emergencyTriageFeeId) idsToValidate.push(input.emergencyTriageFeeId);
+    if (input.inpatientAdmissionFeeId) idsToValidate.push(input.inpatientAdmissionFeeId);
+    if (input.dailyBedChargeFeeId) idsToValidate.push(input.dailyBedChargeFeeId);
+    if (input.cardRenewalFeeId) idsToValidate.push(input.cardRenewalFeeId);
+
+    if (idsToValidate.length > 0) {
+      const found = await tx.feeItem.findMany({
+        where: { facilityId: actor.facilityId, id: { in: idsToValidate } },
+        select: { id: true },
+      });
+      const foundSet = new Set(found.map((f) => f.id));
+      for (const id of idsToValidate) {
+        if (!foundSet.has(id)) {
+          throw new NotFoundError("Fee item", id);
+        }
+      }
+    }
+
+    const patch: Record<string, string | null> = {};
+    if (input.registrationFeeId !== undefined) patch.registrationFee = input.registrationFeeId;
+    if (input.consultationGopdFeeId !== undefined) patch.consultationGopdFee = input.consultationGopdFeeId;
+    if (input.consultationSpecialistFeeId !== undefined) patch.consultationSpecialistFee = input.consultationSpecialistFeeId;
+    if (input.emergencyTriageFeeId !== undefined) patch.emergencyTriageFee = input.emergencyTriageFeeId;
+    if (input.inpatientAdmissionFeeId !== undefined) patch.inpatientAdmissionFee = input.inpatientAdmissionFeeId;
+    if (input.dailyBedChargeFeeId !== undefined) patch.dailyBedChargeFee = input.dailyBedChargeFeeId;
+    if (input.cardRenewalFeeId !== undefined) patch.cardRenewalFee = input.cardRenewalFeeId;
+
+    const after = await repo.updateFacilityFeeAssignments(tx, actor.facilityId, patch);
+
+    await writeAudit(
+      tx,
+      {
+        action: "billing.fee_assignments_updated",
+        entityType: "facility_settings",
+        entityId: actor.facilityId,
+        before,
+        after,
+      },
+      auditMeta(ctx),
+    );
+
+    const assignments: Record<CoreSystemFeeKey, string | null> = {
+      registrationFee: after["registrationFee"] ?? null,
+      consultationGopdFee: after["consultationGopdFee"] ?? null,
+      consultationSpecialistFee: after["consultationSpecialistFee"] ?? null,
+      emergencyTriageFee: after["emergencyTriageFee"] ?? null,
+      inpatientAdmissionFee: after["inpatientAdmissionFee"] ?? null,
+      dailyBedChargeFee: after["dailyBedChargeFee"] ?? null,
+      cardRenewalFee: after["cardRenewalFee"] ?? null,
+    };
+
+    const feeIds = Object.values(assignments).filter((id): id is string => typeof id === "string" && id.length > 0);
+    const rows = feeIds.length > 0
+      ? await tx.feeItem.findMany({ where: { facilityId: actor.facilityId, id: { in: feeIds } } })
+      : [];
+    const feeRowById = new Map<string, repo.FeeItemRow>(rows.map((r) => [r.id, r]));
+
+    const resolvedFees: Record<CoreSystemFeeKey, FeeItemWire | null> = {
+      registrationFee: null,
+      consultationGopdFee: null,
+      consultationSpecialistFee: null,
+      emergencyTriageFee: null,
+      inpatientAdmissionFee: null,
+      dailyBedChargeFee: null,
+      cardRenewalFee: null,
+    };
+
+    for (const key of CORE_SYSTEM_FEE_KEYS) {
+      const id = assignments[key];
+      if (id) {
+        const row = feeRowById.get(id);
+        if (row) resolvedFees[key] = toWire(row, [key]);
+      }
+    }
+
+    return { assignments, resolvedFees };
   });
 }
 
@@ -161,6 +320,13 @@ export function createFeeItem(
       active: input.active ?? true,
       sortOrder: input.sortOrder ?? 0,
     });
+
+    if (input.assignedCoreKey) {
+      await repo.updateFacilityFeeAssignments(tx, actor.facilityId, {
+        [input.assignedCoreKey]: row.id,
+      });
+    }
+
     await writeAudit(
       tx,
       {
@@ -172,7 +338,7 @@ export function createFeeItem(
       },
       auditMeta(ctx),
     );
-    return toWire(row);
+    return toWire(row, input.assignedCoreKey ? [input.assignedCoreKey] : undefined);
   });
 }
 
@@ -207,6 +373,25 @@ export function updateFeeItem(
       ...(input.active === undefined ? {} : { active: input.active }),
       ...(input.sortOrder === undefined ? {} : { sortOrder: input.sortOrder }),
     });
+
+    if (input.assignedCoreKey !== undefined) {
+      if (input.assignedCoreKey === null) {
+        // Remove existing assignment if it pointed to this fee
+        const currentAssignments = await repo.getFacilityFeeAssignments(tx, actor.facilityId);
+        const clearPatch: Record<string, string | null> = {};
+        for (const [k, v] of Object.entries(currentAssignments)) {
+          if (v === id) clearPatch[k] = null;
+        }
+        if (Object.keys(clearPatch).length > 0) {
+          await repo.updateFacilityFeeAssignments(tx, actor.facilityId, clearPatch);
+        }
+      } else {
+        await repo.updateFacilityFeeAssignments(tx, actor.facilityId, {
+          [input.assignedCoreKey]: row.id,
+        });
+      }
+    }
+
     await writeAudit(
       tx,
       {
@@ -219,7 +404,14 @@ export function updateFeeItem(
       },
       auditMeta(ctx),
     );
-    return toWire(row);
+
+    const assignments = await repo.getFacilityFeeAssignments(tx, actor.facilityId);
+    const assignedKeys: CoreSystemFeeKey[] = [];
+    for (const key of CORE_SYSTEM_FEE_KEYS) {
+      if (assignments[key] === id) assignedKeys.push(key);
+    }
+
+    return toWire(row, assignedKeys);
   });
 }
 
@@ -231,6 +423,16 @@ export function deleteFeeItem(id: string, ctx: FeesRequestContext): Promise<void
   return withFacility(actor.facilityId, async (tx) => {
     const existing = await repo.findFeeItemById(tx, actor.facilityId, id);
     if (existing === null || existing.facilityId !== actor.facilityId) throw new NotFoundError("Fee item");
+
+    // Clean up any core assignments pointing to this deleted fee
+    const currentAssignments = await repo.getFacilityFeeAssignments(tx, actor.facilityId);
+    const clearPatch: Record<string, string | null> = {};
+    for (const [k, v] of Object.entries(currentAssignments)) {
+      if (v === id) clearPatch[k] = null;
+    }
+    if (Object.keys(clearPatch).length > 0) {
+      await repo.updateFacilityFeeAssignments(tx, actor.facilityId, clearPatch);
+    }
 
     await repo.deleteFeeItem(tx, id);
     await writeAudit(
