@@ -1130,8 +1130,11 @@ export type FakeReferralRow = {
   updatedAt: Date;
 } & Record<string, unknown>;
 
-/** A referral row after the include resolves its `company`. */
-export type FakeReferralRowWithCompany = FakeReferralRow & { company: FakeReferralCompanyRow };
+/** A referral row after the include resolves its `company` and `patient`. */
+export type FakeReferralRowWithCompany = FakeReferralRow & {
+  company: FakeReferralCompanyRow;
+  patient: FakePatientRow | null;
+};
 
 /** A `Department` row (tenant-scoped). */
 export type FakeDepartmentRow = {
@@ -3047,7 +3050,9 @@ export interface FakeDb {
       findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeResourceRow[]>;
     };
     referralCompany: {
-      findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeReferralCompanyRow[]>;
+      findFirst(input?: { where?: Row }): Promise<FakeReferralCompanyRow | null>;
+      findMany(input?: { where?: Row; orderBy?: unknown }): Promise<FakeReferralCompanyRow[]>;
+      create(input: { data: Row }): Promise<FakeReferralCompanyRow>;
     };
     medicalHistoryEntry: {
       findMany(input: { where?: Row; orderBy?: unknown }): Promise<FakeMedicalHistoryRowWithPatient[]>;
@@ -3730,7 +3735,8 @@ export function createFakeDb(): FakeDb {
     if (company === undefined) {
       throw new Error(`fake-db: referral ${row.id} references company ${row.companyId}, not seeded`);
     }
-    return { ...row, company };
+    const patient = row.patientId ? (state.patients.find((p) => p.id === row.patientId) ?? null) : null;
+    return { ...row, company, patient };
   }
 
   /** Attaches the `item` + `store` an inventory stock level embeds on the wire. */
@@ -4031,9 +4037,18 @@ export function createFakeDb(): FakeDb {
       },
     },
     referralCompany: {
-      findMany: ({ where = {}, orderBy }) => {
+      findFirst: ({ where = {} } = {}) => {
+        const row = state.referralCompanies.find((rc) => matchesWhere(rc, where));
+        return Promise.resolve(row === undefined ? null : { ...row });
+      },
+      findMany: ({ where = {}, orderBy } = {}) => {
         const filtered = state.referralCompanies.filter((rc) => matchesWhere(rc, where));
         return Promise.resolve(sortRows(filtered, orderBy) as FakeReferralCompanyRow[]);
+      },
+      create: ({ data }) => {
+        const row = fakeReferralCompany(data as Partial<FakeReferralCompanyRow>);
+        state.referralCompanies.push(row);
+        return Promise.resolve({ ...row });
       },
     },
     medicalHistoryEntry: {

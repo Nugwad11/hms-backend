@@ -78,6 +78,15 @@ export interface ReferralCompanyWire {
   address?: string;
 }
 
+export const createReferralCompanySchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  contactPerson: z.string().trim().min(1).max(150),
+  phone: z.string().trim().min(1).max(50),
+  email: z.string().trim().email().max(150),
+  address: z.string().trim().max(255).optional(),
+});
+export type CreateReferralCompanyInput = z.infer<typeof createReferralCompanySchema>;
+
 export interface DrugBatchWire {
   id: string;
   brand: string;

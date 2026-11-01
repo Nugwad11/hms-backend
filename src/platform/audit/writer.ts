@@ -152,6 +152,7 @@ export type AuditAction =
   | "reports.approved"
   | "referrals.received"
   | "referrals.imported"
+  | "referrals.company_created"
   | "files.uploaded"
   | "files.viewed"
   | "files.deleted"

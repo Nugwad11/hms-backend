@@ -46,4 +46,15 @@ export interface ReferralWire {
   referrerName: string;
   phone: string;
   createdAt: string;
+  reason?: string | null;
+  responseDueAt?: string | null;
+  patient?: {
+    id: string;
+    emrId: string;
+    firstName: string;
+    lastName: string;
+    phone: string | null;
+    dateOfBirth: string;
+    sex: string;
+  } | null;
 }

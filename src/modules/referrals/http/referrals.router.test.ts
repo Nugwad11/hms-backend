@@ -165,6 +165,9 @@ describe("GET /api/v1/referrals (wire)", () => {
         referrerName: "Dr. B. Adeyemi",
         phone: "+234 1 448 2200",
         createdAt: "2016-04-30T09:00:00.000Z",
+        reason: null,
+        responseDueAt: "2016-05-02T09:00:00.000Z",
+        patient: null,
       },
     ]);
   });

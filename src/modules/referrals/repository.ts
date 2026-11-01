@@ -19,19 +19,41 @@
 import type { Prisma } from "@prisma/client";
 import type { Tx } from "../../platform/db/prisma.js";
 
-/** A `referrals` row as the wire reads it, `company` resolved. */
+/** A `referrals` row as the wire reads it, `company` and `patient` resolved. */
 export interface ReferralRow {
   /** The row UUID — there is no business id, so this is the wire's `id`. */
   id: string;
   companyId: string;
   referrerName: string;
   phone: string;
+  reason: string | null;
+  responseDueAt: Date | null;
   createdAt: Date;
   company: { name: string };
+  patient?: {
+    id: string;
+    emrId: string;
+    firstName: string;
+    lastName: string;
+    phone: string | null;
+    dateOfBirth: Date;
+    sex: string;
+  } | null;
 }
 
 const referralInclude = {
   company: { select: { name: true } },
+  patient: {
+    select: {
+      id: true,
+      emrId: true,
+      firstName: true,
+      lastName: true,
+      phone: true,
+      dateOfBirth: true,
+      sex: true,
+    },
+  },
 } satisfies Prisma.ReferralInclude;
 
 /**

@@ -20,6 +20,7 @@ import { NotFoundError } from "../../platform/errors/index.js";
 import { writeAudit } from "../../platform/audit/writer.js";
 import {
   createMedicalHistoryRow,
+  createReferralCompanyRow,
   findActiveDepartments,
   findAppointmentDepartments,
   findBeds,
@@ -35,6 +36,7 @@ import type {
   BedOccupancyWire,
   ClinicWire,
   CreateMedicalHistoryInput,
+  CreateReferralCompanyInput,
   DrugBatchWire,
   MedicalHistoryEntryWire,
   MedicalHistoryQuery,
@@ -202,6 +204,46 @@ export function listReferralCompanies(): Promise<ReferralCompanyWire[]> {
         // Optional in the contract: omit, do not send null.
         ...(row.address === null ? {} : { address: row.address }),
       }));
+    },
+    { facilityId },
+  );
+}
+
+/** `POST /api/v1/referral-companies` — add a new referral company / partner. */
+export function createReferralCompany(input: CreateReferralCompanyInput): Promise<ReferralCompanyWire> {
+  const facilityId = requireFacilityId();
+  return withTenantTransaction(
+    async (tx) => {
+      const now = new Date();
+      const id = newId();
+      const row = await createReferralCompanyRow(tx, {
+        id,
+        facilityId,
+        name: input.name.trim(),
+        contactPerson: input.contactPerson.trim(),
+        phone: input.phone.trim(),
+        email: input.email.trim(),
+        address: input.address?.trim() || null,
+        active: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      await writeAudit(tx, {
+        action: "referrals.company_created",
+        entityType: "referral_company",
+        entityId: row.id,
+        after: { ...input },
+      });
+
+      return {
+        id: row.id,
+        name: row.name,
+        contactPerson: row.contactPerson,
+        phone: row.phone,
+        email: row.email,
+        ...(row.address === null ? {} : { address: row.address }),
+      };
     },
     { facilityId },
   );

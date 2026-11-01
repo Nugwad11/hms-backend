@@ -30,6 +30,7 @@ import { created, ok } from "../../http/response.js";
 import {
   bedOccupancy,
   createMedicalHistory,
+  createReferralCompany,
   listDepartments,
   listClinics,
   listDrugBatches,
@@ -37,7 +38,11 @@ import {
   listReferralCompanies,
   listResources,
 } from "./service.js";
-import { createMedicalHistorySchema, medicalHistoryQuerySchema } from "./schemas.js";
+import {
+  createMedicalHistorySchema,
+  createReferralCompanySchema,
+  medicalHistoryQuerySchema,
+} from "./schemas.js";
 
 export function clinicsRouter(): Router {
   const router = Router();
@@ -90,6 +95,15 @@ export function referralCompaniesRouter(): Router {
   router.get("/", requirePermission(PERMISSIONS.REFERRALS_READ), async (_req, res) => {
     ok(res, await listReferralCompanies());
   });
+  router.post(
+    "/",
+    requirePermission(PERMISSIONS.REFERRALS_WRITE),
+    validate({ body: createReferralCompanySchema }),
+    async (req, res) => {
+      const company = await createReferralCompany(createReferralCompanySchema.parse(req.body));
+      created(res, company, `${req.baseUrl}/${company.id}`);
+    },
+  );
   return router;
 }
 

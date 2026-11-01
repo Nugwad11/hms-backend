@@ -169,6 +169,15 @@ export function findReferralCompanies(tx: Tx, facilityId: string): Promise<Refer
   });
 }
 
+export function createReferralCompanyRow(
+  tx: Tx,
+  data: Prisma.ReferralCompanyUncheckedCreateInput,
+): Promise<ReferralCompanyRow> {
+  return tx.referralCompany.create({
+    data,
+  });
+}
+
 /**
  * Dispenseable stock: expiring on or after `notBefore` (the start of the
  * facility's calendar day), with units on hand, from an active formulary line.

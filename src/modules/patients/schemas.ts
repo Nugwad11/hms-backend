@@ -210,6 +210,16 @@ export const patientPaymentSchema = z
 
 export type PatientPaymentInput = z.infer<typeof patientPaymentSchema>;
 
+export const clinicalVitalsSchema = z
+  .object({
+    bloodPressure: z.string().trim().max(50).optional().nullable(),
+    pulse: z.coerce.number().optional().nullable(),
+    temperature: z.coerce.number().optional().nullable(),
+    respiratoryRate: z.coerce.number().optional().nullable(),
+    spo2: z.coerce.number().optional().nullable(),
+  })
+  .partial();
+
 export const createReferralSchema = z
   .object({
     emrId: patientEmrIdSchema,
@@ -219,6 +229,11 @@ export const createReferralSchema = z
     priority: z.enum(["Routine", "Urgent", "Emergency"]).default("Routine"),
     referralReason: z.string().trim().min(1).max(1000),
     clinicalNotes: z.string().trim().max(2000).nullable().optional(),
+    // Extended clinical package for outbound referrals
+    vitals: clinicalVitalsSchema.optional().nullable(),
+    diagnosis: z.string().trim().max(1000).optional().nullable(),
+    treatments: z.string().trim().max(2000).optional().nullable(),
+    prescriptions: z.string().trim().max(2000).optional().nullable(),
   })
   .strict();
 

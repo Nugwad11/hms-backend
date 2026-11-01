@@ -403,6 +403,16 @@ export async function createPatientReferralRow(
     priority: string;
     referralReason: string;
     clinicalNotes?: string | null | undefined;
+    vitals?: {
+      bloodPressure?: string | null | undefined;
+      pulse?: number | null | undefined;
+      temperature?: number | null | undefined;
+      respiratoryRate?: number | null | undefined;
+      spo2?: number | null | undefined;
+    } | null | undefined;
+    diagnosis?: string | null | undefined;
+    treatments?: string | null | undefined;
+    prescriptions?: string | null | undefined;
   },
   actor: { displayName?: string | null | undefined },
   now: Date,
@@ -424,6 +434,18 @@ export async function createPatientReferralRow(
     });
   }
 
+  // Format clinical snapshot package into the reason field with structured JSON metadata
+  const clinicalPackage: Record<string, unknown> = {};
+  if (data.vitals) clinicalPackage.vitals = data.vitals;
+  if (data.diagnosis) clinicalPackage.diagnosis = data.diagnosis;
+  if (data.treatments) clinicalPackage.treatments = data.treatments;
+  if (data.prescriptions) clinicalPackage.prescriptions = data.prescriptions;
+
+  let reasonBody = `[${data.type} - ${data.priority}] ${data.targetSpecialty ? `Specialty: ${data.targetSpecialty}. ` : ""}${data.referralReason}${data.clinicalNotes ? ` Notes: ${data.clinicalNotes}` : ""}`;
+  if (Object.keys(clinicalPackage).length > 0) {
+    reasonBody += `\n\n<!-- CLINICAL_DATA: ${JSON.stringify(clinicalPackage)} -->`;
+  }
+
   const row = await tx.referral.create({
     data: {
       id,
@@ -432,7 +454,7 @@ export async function createPatientReferralRow(
       patientId,
       referrerName: actor.displayName ?? "Attending Clinician",
       phone: company.phone,
-      reason: `[${data.type} - ${data.priority}] ${data.targetSpecialty ? `Specialty: ${data.targetSpecialty}. ` : ""}${data.referralReason}${data.clinicalNotes ? ` Notes: ${data.clinicalNotes}` : ""}`,
+      reason: reasonBody,
       responseDueAt: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000),
       createdAt: now,
       updatedAt: now,

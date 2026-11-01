@@ -33,6 +33,22 @@ function toReferralWire(row: ReferralRow): ReferralWire {
     referrerName: row.referrerName,
     phone: row.phone,
     createdAt: row.createdAt.toISOString(),
+    reason: row.reason,
+    responseDueAt: row.responseDueAt ? row.responseDueAt.toISOString() : null,
+    patient: row.patient
+      ? {
+          id: row.patient.id,
+          emrId: row.patient.emrId,
+          firstName: row.patient.firstName,
+          lastName: row.patient.lastName,
+          phone: row.patient.phone,
+          dateOfBirth:
+            row.patient.dateOfBirth instanceof Date
+              ? row.patient.dateOfBirth.toISOString().slice(0, 10)
+              : String(row.patient.dateOfBirth).slice(0, 10),
+          sex: row.patient.sex,
+        }
+      : null,
   };
 }
 
