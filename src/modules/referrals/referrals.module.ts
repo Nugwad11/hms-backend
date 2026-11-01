@@ -11,4 +11,4 @@
  * external-import job land with the Referrals write flow; see
  * `referrals.router.ts`.
  */
-export { referralsRouter } from "./referrals.router.js";
+export { publicReferralsRouter, referralsRouter } from "./referrals.router.js";

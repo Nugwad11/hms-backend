@@ -34,6 +34,52 @@ export const referralsQuerySchema = z.object({}).strip();
 
 export type ReferralsQuery = z.infer<typeof referralsQuerySchema>;
 
+export const inboundReferralSchema = z.object({
+  facilityId: z.string().uuid().optional(),
+  companyId: z.string().uuid().optional(),
+  companyName: z.string().trim().min(1).max(200).optional(),
+  referrerName: z.string().trim().min(1).max(150),
+  phone: z.string().trim().min(1).max(50),
+  priority: z.enum(["Routine", "Urgent", "Emergency"]).default("Routine"),
+  specialty: z.string().trim().max(120).optional(),
+  reason: z.string().trim().min(1).max(1000),
+  clinicalNotes: z.string().trim().max(2000).optional(),
+  // Patient details (for registering/attaching patient)
+  patient: z
+    .object({
+      firstName: z.string().trim().min(1).max(100),
+      lastName: z.string().trim().min(1).max(100),
+      dateOfBirth: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/, "dateOfBirth must be YYYY-MM-DD"),
+      sex: z.enum(["Male", "Female"]),
+      phone: z.string().trim().max(50).optional(),
+      email: z.string().trim().email().max(150).optional().or(z.literal("")),
+      address: z.string().trim().max(255).optional(),
+      bloodGroup: z.string().trim().max(10).optional(),
+      billingProfile: z.enum(["Private", "Insurance"]).default("Private"),
+      insurer: z.string().trim().optional(),
+      policyNumber: z.string().trim().optional(),
+    })
+    .optional(),
+  // Clinical package
+  vitals: z
+    .object({
+      bloodPressure: z.string().trim().max(50).optional().nullable(),
+      pulse: z.coerce.number().optional().nullable(),
+      temperature: z.coerce.number().optional().nullable(),
+      respiratoryRate: z.coerce.number().optional().nullable(),
+      spo2: z.coerce.number().optional().nullable(),
+    })
+    .partial()
+    .optional(),
+  diagnosis: z.string().trim().max(1000).optional(),
+  treatments: z.string().trim().max(2000).optional(),
+  prescriptions: z.string().trim().max(2000).optional(),
+});
+
+export type InboundReferralInput = z.infer<typeof inboundReferralSchema>;
+
 /* ------------------------------------------------------------- wire shapes */
 
 export interface ReferralWire {

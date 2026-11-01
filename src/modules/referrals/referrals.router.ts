@@ -20,9 +20,9 @@ import { Router } from "express";
 import { PERMISSIONS } from "../../config/constants.js";
 import { requirePermission } from "../../http/middleware/require-permission.js";
 import { validate } from "../../http/middleware/validate.js";
-import { ok } from "../../http/response.js";
-import { listReferrals } from "./service.js";
-import { referralsQuerySchema } from "./schemas.js";
+import { created, ok } from "../../http/response.js";
+import { createInboundReferral, listReferrals } from "./service.js";
+import { inboundReferralSchema, referralsQuerySchema } from "./schemas.js";
 
 /** `GET /api/v1/referrals` — no filters; the whole ledger, newest first. */
 export function referralsRouter(): Router {
@@ -33,6 +33,32 @@ export function referralsRouter(): Router {
     validate({ query: referralsQuerySchema }),
     async (_req, res) => {
       ok(res, await listReferrals());
+    },
+  );
+
+  router.post(
+    "/inbound",
+    requirePermission(PERMISSIONS.REFERRALS_WRITE),
+    validate({ body: inboundReferralSchema }),
+    async (req, res) => {
+      const referral = await createInboundReferral(inboundReferralSchema.parse(req.body));
+      created(res, referral, `${req.baseUrl}/${referral.id}`);
+    },
+  );
+
+  return router;
+}
+
+/** Public router for partner submissions via shared link (no login session required) */
+export function publicReferralsRouter(): Router {
+  const router = Router();
+  router.post(
+    "/submit",
+    validate({ body: inboundReferralSchema }),
+    async (req, res) => {
+      // For public submission, facilityId is passed or inferred from the referral partner link
+      const referral = await createInboundReferral(inboundReferralSchema.parse(req.body));
+      created(res, referral);
     },
   );
   return router;

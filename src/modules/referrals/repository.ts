@@ -70,3 +70,13 @@ export function findReferrals(
     include: referralInclude,
   });
 }
+
+export function createReferralRow(
+  tx: Tx,
+  data: Prisma.ReferralUncheckedCreateInput,
+): Promise<ReferralRow> {
+  return tx.referral.create({
+    data,
+    include: referralInclude,
+  });
+}

@@ -99,7 +99,7 @@ import { paymentWebhookRouter, paymentsRouter } from "../modules/payments/paymen
 import { physiotherapyRouter } from "../modules/physiotherapy/physiotherapy.module.js";
 import { antenatalRouter } from "../modules/antenatal/antenatal.module.js";
 import { medicalReportsRouter } from "../modules/medical-reports/medical-reports.module.js";
-import { referralsRouter } from "../modules/referrals/referrals.module.js";
+import { publicReferralsRouter, referralsRouter } from "../modules/referrals/referrals.module.js";
 import { alertsRouter, dashboardRouter } from "../modules/dashboard/dashboard.module.js";
 import { adminRouter, invitationsRouter } from "../modules/admin/admin.module.js";
 import { attachmentsRouter } from "../modules/attachments/attachments.module.js";
@@ -142,6 +142,8 @@ export function rootRouter(): Router {
   // token in the path is the credential and the module lives in the public
   // group. The token is single-use; the accept handler consumes it.
   mount(router, "/invitations", invitationsRouter());
+  // Partner public referral form endpoint (shared link for submitting referrals)
+  mount(router, "/public/referrals", publicReferralsRouter());
   // Provider callbacks authenticate themselves with the gateway signature,
   // not a bearer token. Keep this exact endpoint outside the tenant-auth group.
   mount(router, "/payments/gateway/webhook", paymentWebhookRouter());
