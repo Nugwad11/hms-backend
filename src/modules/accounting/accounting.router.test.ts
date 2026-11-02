@@ -110,29 +110,33 @@ describe("Accounting router", () => {
     expect(res.status).toBe(403);
   });
 
-  it("returns full accounting bundle for users with billing:read", async () => {
+  it("returns real accounting numbers from database with no mocked baseline data", async () => {
     const { user, session } = login(staffFor("billing:read"));
     const token = await bearerFor(user, session.id);
 
-    // Seed some test financial data
+    // Seed specific financial data
+    const now = new Date();
     const patient = fakePatient({ id: PATIENT_ID, facilityId: FAC_1 });
     const billLine = fakeBillLine({
       facilityId: FAC_1,
       patientId: PATIENT_ID,
       category: "Drug",
       amount: 15000,
+      orderedAt: now,
     });
     const invoice = fakeInvoice({
       facilityId: FAC_1,
       patientId: PATIENT_ID,
       total: 50000,
       balance: 20000,
+      issuedAt: now,
     });
     const payment = fakePayment({
       facilityId: FAC_1,
       patientId: PATIENT_ID,
       amount: 30000,
       method: "card",
+      receivedAt: now,
     });
 
     db.reset({
@@ -146,15 +150,23 @@ describe("Accounting router", () => {
     });
 
     const res = await request(app)
-      .get("/api/v1/accounting")
+      .get("/api/v1/accounting?period=all-time")
       .set("Authorization", `Bearer ${token}`);
 
     expect(res.status).toBe(200);
     const body = data(res);
-    expect(body).toHaveProperty("summary");
-    expect(body).toHaveProperty("profitLoss");
-    expect(body).toHaveProperty("trialBalance");
-    expect(body).toHaveProperty("balanceSheet");
+
+    // Assert strictly calculated real numbers:
+    expect(body.summary.totalRevenue).toBe(15000);
+    expect(body.summary.accountsReceivable).toBe(20000);
+    expect(body.summary.cashAndLiquidReserves).toBe(30000);
+    expect(body.summary.netProfit).toBe(15000);
+
+    // Departmental breakdown: only Drug has 15000, all unseeded categories are 0
+    const pharmacyItem = body.profitLoss.revenueBreakdown.find((r: { department: string }) => r.department === "Pharmacy");
+    expect(pharmacyItem?.amount).toBe(15000);
+    const labItem = body.profitLoss.revenueBreakdown.find((r: { department: string }) => r.department === "Laboratory");
+    expect(labItem?.amount).toBe(0);
 
     // Verify trial balance double-entry equilibrium
     expect(body.trialBalance.isBalanced).toBe(true);
@@ -166,23 +178,37 @@ describe("Accounting router", () => {
     expect(body.balanceSheet.totalAssets).toBe(body.balanceSheet.totalLiabilitiesAndEquity);
   });
 
-  it("serves /summary endpoint", async () => {
+  it("serves /summary endpoint with real database values", async () => {
     const { user, session } = login(staffFor("billing:read"));
     const token = await bearerFor(user, session.id);
 
+    const now = new Date();
+    const patient = fakePatient({ id: PATIENT_ID, facilityId: FAC_1 });
+    const billLine = fakeBillLine({
+      facilityId: FAC_1,
+      patientId: PATIENT_ID,
+      category: "Lab",
+      amount: 8500,
+      orderedAt: now,
+    });
+    db.reset({
+      users: [user],
+      memberships: [fakeMembership("u-1", FAC_1, { isDefault: true })],
+      sessions: [session],
+      patients: [patient],
+      billLines: [billLine],
+    });
+
     const res = await request(app)
-      .get("/api/v1/accounting/summary")
+      .get("/api/v1/accounting/summary?period=all-time")
       .set("Authorization", `Bearer ${token}`);
 
     expect(res.status).toBe(200);
     const body = data(res);
-    expect(body).toHaveProperty("totalRevenue");
-    expect(body).toHaveProperty("netProfit");
-    expect(body).toHaveProperty("accountsReceivable");
-    expect(body).toHaveProperty("cashAndLiquidReserves");
+    expect(body.totalRevenue).toBe(8500);
   });
 
-  it("serves /profit-loss endpoint with period filter", async () => {
+  it("serves /profit-loss endpoint with real breakdown and no mock baselines", async () => {
     const { user, session } = login(staffFor("billing:read"));
     const token = await bearerFor(user, session.id);
 
