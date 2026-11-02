@@ -94,6 +94,7 @@ import {
   writeOffsRouter,
 } from "../modules/billing/billing.module.js";
 import { feesRouter } from "../modules/fees/fees.module.js";
+import { accountingRouter } from "../modules/accounting/accounting.module.js";
 import { inventoryRouter } from "../modules/inventory/inventory.module.js";
 import { paymentWebhookRouter, paymentsRouter } from "../modules/payments/payment.module.js";
 import { physiotherapyRouter } from "../modules/physiotherapy/physiotherapy.module.js";
@@ -235,6 +236,8 @@ export function rootRouter(): Router {
   // the billing write-path draws from. `GET` is `billing:read`; the mutations are
   // `billing:write`.
   mount(authenticated, "/fees", feesRouter());
+  // Accounting (general ledger, P&L, trial balance, balance sheet) behind `billing:read`.
+  mount(authenticated, "/accounting", accountingRouter());
   // Inventory (task 10.10) — the item catalogue, stores, suppliers, on-hand
   // levels and the append-only stock ledger, all under `inventory:*`.
   mount(authenticated, "/inventory", inventoryRouter());
