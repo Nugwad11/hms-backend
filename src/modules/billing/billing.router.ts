@@ -28,7 +28,7 @@ import { requirePermission } from "../../http/middleware/require-permission.js";
 import { currentContext } from "../../http/middleware/request-context.js";
 import { validate } from "../../http/middleware/validate.js";
 import { created, ok } from "../../http/response.js";
-import { listBillLines, listClaims, listInvoices } from "./service.js";
+import { getInvoice, listBillLines, listClaims, listInvoices } from "./service.js";
 import * as writeService from "./write-service.js";
 import { billingQuerySchema, claimsQuerySchema, invoicesQuerySchema } from "./schemas.js";
 import {
@@ -96,6 +96,14 @@ export function invoicesRouter(): Router {
         facts(req),
       );
       created(res, invoice, `${req.baseUrl}/${encodeURIComponent(invoice.id)}`);
+    },
+  );
+  router.get(
+    "/:id",
+    requirePermission(PERMISSIONS.BILLING_READ),
+    async (req, res) => {
+      const id = Array.isArray(req.params.id) ? req.params.id[0]! : (req.params.id ?? "");
+      ok(res, await getInvoice(id));
     },
   );
   return router;

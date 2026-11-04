@@ -35,9 +35,11 @@
  */
 import { requireFacilityId } from "../../platform/db/request-context.js";
 import { withReadTransaction } from "../../platform/db/transaction.js";
+import { NotFoundError } from "../../platform/errors/index.js";
 import {
   findBillLines,
   findClaims,
+  findInvoiceWithDetails,
   findInvoices,
   type BillLineRow,
   type ClaimRow,
@@ -52,6 +54,7 @@ import type {
   ClaimStateWire,
   ClaimWire,
   ClaimsQuery,
+  InvoiceDetailWire,
   InvoiceWire,
   InvoicesQuery,
 } from "./schemas.js";
@@ -182,6 +185,61 @@ export function listClaims(query: ClaimsQuery): Promise<ClaimWire[]> {
     async (tx) => {
       const rows = await findClaims(tx, { facilityId, ...patientScope(query.patient) });
       return rows.map(toClaimWire);
+    },
+    { facilityId },
+  );
+}
+
+/** `GET /api/v1/invoices/:id` — single invoice with lines, payments, and claims. */
+export function getInvoice(idOrNumber: string): Promise<InvoiceDetailWire> {
+  const facilityId = requireFacilityId();
+  return withReadTransaction(
+    async (tx) => {
+      const row = await findInvoiceWithDetails(tx, facilityId, idOrNumber);
+      if (!row) {
+        throw new NotFoundError("Invoice", idOrNumber);
+      }
+      return {
+        ...toInvoiceWire(row),
+        patient: {
+          id: row.patient.id,
+          emrId: row.patient.emrId,
+          firstName: row.patient.firstName,
+          lastName: row.patient.lastName,
+          phone: (row.patient as { phone?: string | null }).phone ?? null,
+          dateOfBirth:
+            (row.patient as { dateOfBirth?: Date | string }).dateOfBirth instanceof Date
+              ? (row.patient as { dateOfBirth: Date }).dateOfBirth.toISOString()
+              : String((row.patient as { dateOfBirth?: Date | string }).dateOfBirth ?? ""),
+          sex: (row.patient as { sex?: string }).sex ?? "Unknown",
+        },
+        lines: (row.lines ?? []).map((l) => ({
+          id: l.id,
+          description: l.description,
+          category: l.category as BillingCategoryWire,
+          serviceCentre: l.serviceCentre,
+          amount: toMoney(l.amount),
+          orderedAt: l.orderedAt.toISOString(),
+          billed: l.billed,
+        })),
+        payments: (row.payments ?? []).map((p) => ({
+          id: p.id,
+          amount: toMoney(p.amount),
+          method: p.method,
+          receivedAt: p.receivedAt.toISOString(),
+          receivedById: p.receivedById ?? null,
+          reference: p.reference ?? null,
+        })),
+        claims: (row.claims ?? []).map((c) => ({
+          id: c.id,
+          claimId: c.claimId,
+          insurerName: c.insurerName,
+          amount: toMoney(c.amount),
+          state: c.state,
+          raisedAt: c.raisedAt.toISOString(),
+          paCode: c.paCode ?? null,
+        })),
+      };
     },
     { facilityId },
   );

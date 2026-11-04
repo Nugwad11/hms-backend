@@ -4664,11 +4664,34 @@ export function createFakeDb(): FakeDb {
         const ordered = sortRows(filtered, orderBy) as FakeInvoiceRowWithPatient[];
         return Promise.resolve(take === undefined ? ordered : ordered.slice(0, take));
       },
-      findFirst: ({ where = {} }) => {
-        const row = state.invoices
+      findFirst: ({ where = {}, include }: { where?: Row; include?: Row } = {}) => {
+        const baseRow = state.invoices
           .map((invoice) => withInvoicePatient(invoice))
           .find((invoice) => matchesWhere(invoice, where));
-        return Promise.resolve(row ?? null);
+        if (!baseRow) return Promise.resolve(null);
+        if (include) {
+          const row: any = { ...baseRow };
+          const inc = include as Record<string, any>;
+          if (inc.lines) {
+            row.lines = state.billLines.filter(
+              (l) =>
+                l.invoiceId === baseRow.id &&
+                (inc.lines.where?.voidedAt === null ? l.voidedAt === null : true),
+            );
+          }
+          if (inc.payments) {
+            row.payments = state.payments.filter(
+              (p) =>
+                p.invoiceId === baseRow.id &&
+                (inc.payments.where?.reversedAt === null ? p.reversedAt === null : true),
+            );
+          }
+          if (inc.claims) {
+            row.claims = state.claims.filter((c) => c.invoiceId === baseRow.id);
+          }
+          return Promise.resolve(row);
+        }
+        return Promise.resolve(baseRow);
       },
       update: ({ where, data }) => {
         const row = state.invoices.find((invoice) => invoice.id === where.id);

@@ -165,6 +165,52 @@ export interface InvoiceWire {
   voidReason: string | null;
 }
 
+export interface InvoiceDetailPatientWire {
+  id: string;
+  emrId: string;
+  firstName: string;
+  lastName: string;
+  phone: string | null;
+  dateOfBirth: string;
+  sex: string;
+}
+
+export interface InvoiceDetailLineWire {
+  id: string;
+  description: string;
+  category: BillingCategoryWire;
+  serviceCentre: string;
+  amount: number;
+  orderedAt: string;
+  billed: boolean;
+}
+
+export interface InvoiceDetailPaymentWire {
+  id: string;
+  amount: number;
+  method: string;
+  receivedAt: string;
+  receivedById: string | null;
+  reference: string | null;
+}
+
+export interface InvoiceDetailClaimWire {
+  id: string;
+  claimId: string;
+  insurerName: string;
+  amount: number;
+  state: string;
+  raisedAt: string;
+  paCode: string | null;
+}
+
+export interface InvoiceDetailWire extends InvoiceWire {
+  patient: InvoiceDetailPatientWire;
+  lines: InvoiceDetailLineWire[];
+  payments: InvoiceDetailPaymentWire[];
+  claims: InvoiceDetailClaimWire[];
+}
+
 /** The exact `Claim` contract — `insurer`/`lines` rename `insurerName`/`lineCount`. */
 export interface ClaimWire {
   /** The `CLM/YY/MM/NNNN` business id, not the row UUID. */

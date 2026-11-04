@@ -212,6 +212,39 @@ export function findInvoiceForWrite(tx: Tx, facilityId: string, id: string) {
   });
 }
 
+export function findInvoiceWithDetails(tx: Tx, facilityId: string, idOrNumber: string) {
+  return tx.invoice.findFirst({
+    where: {
+      facilityId,
+      OR: [{ id: idOrNumber }, { invoiceNumber: idOrNumber }],
+    },
+    include: {
+      patient: {
+        select: {
+          id: true,
+          emrId: true,
+          firstName: true,
+          lastName: true,
+          phone: true,
+          dateOfBirth: true,
+          sex: true,
+        },
+      },
+      lines: {
+        where: { voidedAt: null },
+        orderBy: { orderedAt: "asc" },
+      },
+      payments: {
+        where: { reversedAt: null },
+        orderBy: { receivedAt: "desc" },
+      },
+      claims: {
+        orderBy: { raisedAt: "desc" },
+      },
+    },
+  });
+}
+
 export function createClaim(tx: Tx, data: Prisma.ClaimUncheckedCreateInput): Promise<ClaimRow> {
   return tx.claim.create({ data, include: claimInclude });
 }
