@@ -53,7 +53,12 @@ import { Router, type CookieOptions, type Request, type Response } from "express
 import { z } from "zod";
 
 import { env } from "../../../config/env.js";
-import { ACCESS_COOKIE_NAME, REFRESH_COOKIE_NAME, authenticate } from "../../../http/middleware/authenticate.js";
+import {
+  ACCESS_COOKIE_NAME,
+  REFRESH_COOKIE_NAME,
+  authenticate,
+  invalidateActorCache,
+} from "../../../http/middleware/authenticate.js";
 import { normaliseIp } from "../../../http/middleware/audit.js";
 import { requireJsonBody } from "../../../http/middleware/not-found.js";
 import { authRateLimit } from "../../../http/middleware/rate-limit.js";
@@ -130,7 +135,9 @@ router.get("/me", authenticate, async (_req, res) => {
 /* ------------------------------------------------------------------- logout */
 
 router.post("/logout", authenticate, async (req, res) => {
-  await logout(requireActor(), requestFacts(req));
+  const actor = requireActor();
+  await logout(actor, requestFacts(req));
+  invalidateActorCache(actor.sessionId);
   clearSessionCookies(res);
   noContent(res);
 });
@@ -144,6 +151,7 @@ router.post(
   validate({ body: changePasswordSchema }),
   async (req, res) => {
     const result = await changePassword(requireActor(), changePasswordSchema.parse(req.body), requestFacts(req));
+    invalidateActorCache();
     ok(res, result);
   },
 );
@@ -157,6 +165,7 @@ router.get("/sessions", authenticate, validate({ query: mySessionsQuerySchema })
 router.delete("/sessions/:id", authenticate, validate({ params: sessionIdParam }), async (req, res) => {
   const { id } = sessionIdParam.parse(req.params);
   await revokeSessionById(requireActor(), id, requestFacts(req));
+  invalidateActorCache(id);
   noContent(res);
 });
 
@@ -168,11 +177,13 @@ router.post(
   requireJsonBody,
   validate({ body: switchFacilitySchema }),
   async (req, res) => {
+    const actor = requireActor();
     const { session, facilityId } = await switchFacility(
-      requireActor(),
+      actor,
       switchFacilitySchema.parse(req.body).facilityId,
       requestFacts(req),
     );
+    invalidateActorCache(actor.sessionId);
     // The incoming refresh cookie has no detectable `Max-Age` server-side, so a
     // switch cannot tell "user asked to be remembered" from "session cookie". It
     // keeps the user signed in to the ceiling rather than dropping them at the

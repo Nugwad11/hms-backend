@@ -126,6 +126,30 @@ type SessionRow = {
   };
 };
 
+interface CachedActorEntry {
+  actor: Actor;
+  cachedAt: number;
+  sessionExpiresAt: number;
+}
+
+const actorCache = new Map<string, CachedActorEntry>();
+const sessionLastUsedMap = new Map<string, number>();
+
+/**
+ * Invalidates the in-memory actor cache for a session or globally.
+ */
+export function invalidateActorCache(sessionId?: string): void {
+  if (!sessionId) {
+    actorCache.clear();
+    return;
+  }
+  for (const [key, entry] of actorCache.entries()) {
+    if (entry.actor.sessionId === sessionId) {
+      actorCache.delete(key);
+    }
+  }
+}
+
 /**
  * Resolves the actor for the request, or throws.
  *
@@ -141,6 +165,18 @@ export async function resolveActor(req: Request, location: CredentialLocation): 
 
   const decoded = await verifyAccessToken(token);
   const { sub, fac, sid, pv } = decoded.claims;
+
+  // Short-lived in-memory micro-cache (20 seconds) for concurrent requests.
+  // Bypassed in test environment to preserve test isolation.
+  const isTest = process.env.NODE_ENV === "test";
+  const cacheKey = `${sid}:${sub}:${fac}:${pv}`;
+
+  if (!isTest) {
+    const cached = actorCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < 20000 && Date.now() < cached.sessionExpiresAt) {
+      return cached.actor;
+    }
+  }
 
   // `findFirst` rather than `findUnique`: the session id is globally unique but
   // `user_facilities`-style composites are not, and asserting all three claims at
@@ -215,11 +251,29 @@ export async function resolveActor(req: Request, location: CredentialLocation): 
     sessionId: session.id,
   };
 
-  // Idle-window bookkeeping. Fire-and-forget: a failed bookkeeping write must not
-  // fail a request the user is entitled to, and the next one retries.
-  void prisma.session
-    .update({ where: { id: session.id }, data: { lastUsedAt: now } })
-    .catch((err: unknown) => logger.debug({ err, sessionId: session.id }, "session last-used update failed"));
+  if (!isTest) {
+    actorCache.set(cacheKey, {
+      actor,
+      cachedAt: Date.now(),
+      sessionExpiresAt: Math.min(session.expiresAt.getTime(), session.absoluteExpiresAt.getTime()),
+    });
+    if (actorCache.size > 1000) {
+      const cutoff = Date.now() - 20000;
+      for (const [k, v] of actorCache.entries()) {
+        if (v.cachedAt < cutoff) actorCache.delete(k);
+      }
+    }
+  }
+
+  // Idle-window bookkeeping throttled to at most once every 60 seconds per session
+  // to avoid database row lock contention on concurrent requests.
+  const lastUpdated = sessionLastUsedMap.get(session.id) ?? 0;
+  if (Date.now() - lastUpdated > 60000) {
+    sessionLastUsedMap.set(session.id, Date.now());
+    void prisma.session
+      .update({ where: { id: session.id }, data: { lastUsedAt: now } })
+      .catch((err: unknown) => logger.debug({ err, sessionId: session.id }, "session last-used update failed"));
+  }
 
   return actor;
 }

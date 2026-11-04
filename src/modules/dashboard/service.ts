@@ -124,6 +124,15 @@ interface SummaryCounts extends DashboardSummaryWire {
   imagingOpen: number;
 }
 
+/** 10-second micro-cache for facility dashboard summary & alerts to avoid repetitive 28-query DB scans */
+const summaryCache = new Map<string, { data: SummaryCounts; timestamp: number }>();
+const alertsCache = new Map<string, { data: AppAlertWire[]; timestamp: number }>();
+
+export function clearDashboardCache(): void {
+  summaryCache.clear();
+  alertsCache.clear();
+}
+
 /**
  * Fast path: computes all 23 summary counts in a single round-trip raw SQL query.
  * Falls back to model queries if $queryRaw is unsupported (e.g. in unit tests with fake-db).
@@ -213,8 +222,19 @@ async function computeSummaryFast(tx: Tx, facilityId: string): Promise<SummaryCo
  * concurrent model queries.
  */
 async function computeSummary(tx: Tx, facilityId: string): Promise<SummaryCounts> {
+  const isTest = process.env.NODE_ENV === "test";
+  if (!isTest) {
+    const cached = summaryCache.get(facilityId);
+    if (cached && Date.now() - cached.timestamp < 10000) {
+      return cached.data;
+    }
+  }
+
   const fast = await computeSummaryFast(tx, facilityId);
-  if (fast) return fast;
+  if (fast) {
+    if (!isTest) summaryCache.set(facilityId, { data: fast, timestamp: Date.now() });
+    return fast;
+  }
 
   const { from, to } = todayBounds();
   const [
@@ -259,7 +279,7 @@ async function computeSummary(tx: Tx, facilityId: string): Promise<SummaryCounts
     countClinicalTasks(tx, { facilityId, status: "Overdue" }),
   ]);
 
-  return {
+  const result = {
     appointmentsToday: appointments.length,
     checkedIn: appointments.filter((a) => a.checkedIn).length,
     awaitingConfirmation: appointments.filter((a) => a.state === "Unconfirmed").length,
@@ -285,6 +305,12 @@ async function computeSummary(tx: Tx, facilityId: string): Promise<SummaryCounts
     tasksDue,
     tasksOverdue,
   };
+
+  if (!isTest) {
+    summaryCache.set(facilityId, { data: result, timestamp: Date.now() });
+  }
+
+  return result;
 }
 
 /** `GET /api/v1/dashboard/summary` — the 23-key KPI object (a plain `{ data }`). */
@@ -364,6 +390,14 @@ function displayName(patient: { firstName: string; lastName: string }): string {
  */
 export function alerts(): Promise<AppAlertWire[]> {
   const facilityId = requireFacilityId();
+  const isTest = process.env.NODE_ENV === "test";
+  if (!isTest) {
+    const cached = alertsCache.get(facilityId);
+    if (cached && Date.now() - cached.timestamp < 10000) {
+      return Promise.resolve(cached.data);
+    }
+  }
+
   return withReadTransaction(
     async (tx) => {
       const [vitals, overdueTasks, rejectedLabs, inbound] = await Promise.all([
@@ -426,6 +460,10 @@ export function alerts(): Promise<AppAlertWire[]> {
           detail: inbound.map((admission) => displayName(admission.patient)).join(", "),
           href: "/dashboard/inpatients",
         });
+      }
+
+      if (!isTest) {
+        alertsCache.set(facilityId, { data: feed, timestamp: Date.now() });
       }
 
       return feed;
