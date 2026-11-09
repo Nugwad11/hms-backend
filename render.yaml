@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: meridian-hms-backend
+    runtime: node
+    region: oregon
+    plan: starter
+
+    # Build: compile TypeScript → dist/
+    buildCommand: npm ci && npm run build
+
+    # Start: prestart hook runs `prisma migrate deploy && prisma generate` first
+    startCommand: npm start
+
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false          # set in Render dashboard — pooled URL (PgBouncer)
+      - key: DIRECT_DATABASE_URL
+        sync: false          # set in Render dashboard — direct connection for migrations
+      - key: JWT_SECRET
+        sync: false
+      - key: REFRESH_TOKEN_SECRET
+        sync: false
