@@ -18,8 +18,8 @@ export function toMoney(value: MoneyValue | null | undefined): number {
 }
 
 export interface DateRangeFilter {
-  from?: Date;
-  to?: Date;
+  from?: Date | undefined;
+  to?: Date | undefined;
 }
 
 export interface BillLineSummaryRow {

@@ -128,6 +128,7 @@ export type AuditAction =
   | "billing.fee_item_created"
   | "billing.fee_item_updated"
   | "billing.fee_item_deleted"
+  | "billing.fee_assignments_updated"
   | "billing.gateway_settings_updated"
   | "billing.gateway_payment_initiated"
   | "billing.gateway_payment_settled"
