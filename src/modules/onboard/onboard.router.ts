@@ -67,11 +67,16 @@ export function onboardRouter(): Router {
     authRateLimit,
     requireJsonBody,
     validate({ body: onboardSchema }),
-    async (req, res) => {
-      const input = onboardSchema.parse(req.body);
-      const { session } = await setupHospital(input, requestFacts(req));
-      setSessionCookies(res, session);
-      ok(res, session);
+    async (req, res, next) => {
+      try {
+        const input = onboardSchema.parse(req.body);
+        const { session } = await setupHospital(input, requestFacts(req));
+        setSessionCookies(res, session);
+        ok(res, session);
+      } catch (err) {
+        console.error("Onboarding failed:", err);
+        next(err);
+      }
     },
   );
 
