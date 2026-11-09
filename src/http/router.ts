@@ -57,6 +57,7 @@ import { authenticate } from "./middleware/authenticate.js";
 import { recordRoutes } from "./middleware/not-found.js";
 import { requireTenant } from "./middleware/tenant.js";
 import { authRouter } from "../modules/auth/auth.module.js";
+import { onboardRouter } from "../modules/onboard/onboard.module.js";
 import { patientsRouter } from "../modules/patients/patients.module.js";
 import { appointmentsRouter } from "../modules/appointments/appointments.module.js";
 import { encountersRouter } from "../modules/encounters/encounters.module.js";
@@ -138,6 +139,9 @@ export function rootRouter(): Router {
   // request presents a refresh token, not an access token, by definition — so the
   // module lives here and applies `authenticate` per route for the rest.
   mount(router, "/auth", authRouter());
+
+  // First-time setup / hospital onboarding
+  mount(router, "/onboard", onboardRouter());
 
   // §9.1 user onboarding. An invitee holds no account yet, so the invitation
   // token in the path is the credential and the module lives in the public
