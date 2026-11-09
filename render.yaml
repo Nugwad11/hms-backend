@@ -5,19 +5,12 @@ services:
     region: oregon
     plan: starter
 
-    # Build:
-    #   1. Install all deps (including devDeps — tsx is needed by migrate-deploy.ts)
-    #   2. Run the smart migration script (resolves any failed/untracked migrations,
-    #      then applies any new ones)
-    #   3. Compile TypeScript → dist/
-    #
-    # Running migrations at build time (not start time) gives you a longer timeout,
-    # clearer logs, and means a failed migration blocks the deploy rather than
-    # leaving a half-started server behind.
-    buildCommand: npm ci && npm run migrate:deploy && npm run build
+    # Build: install deps, generate Prisma client, compile TypeScript.
+    buildCommand: npm install && npx prisma generate && npm run build
 
-    # Start: prestart hook still runs generate (fast, no DB) for safety
-    startCommand: npm start
+    # Start: run migrations first (visible in logs, blocks startup on failure),
+    # then hand off to npm start (which runs prestart: prisma generate).
+    startCommand: npx prisma migrate deploy && npm run start
 
     envVars:
       - key: NODE_ENV
