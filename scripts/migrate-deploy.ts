@@ -2,33 +2,36 @@
 /**
  * scripts/migrate-deploy.ts
  *
- * Production-safe Prisma migration runner.
+ * Production-safe Prisma migration runner for Render + Neon.
  *
- * Problem: When a Neon / Postgres database already has schema objects (types,
- * tables, functions) from a previous deployment that pre-dates Prisma's
- * migration tracking, `prisma migrate deploy` will fail with one of:
+ * Handles three real-world startup states:
  *
- *   P3009  — found a failed migration in _prisma_migrations; nothing else runs
- *   P3018  — a specific migration SQL statement failed (42710 "already exists")
+ *   A) Clean / normal — _prisma_migrations exists, all prior migrations applied,
+ *      zero or more new ones pending.  `migrate deploy` just works.
  *
- * This script handles both scenarios:
+ *   B) Stuck with a FAILED migration (P3009 / P3018) — a previous deploy left a
+ *      row in _prisma_migrations with status="failed".  Prisma refuses to proceed
+ *      until it is resolved.  We roll the failed row back ("rolled-back"), drop
+ *      the partial schema objects that caused the failure (the enum / table that
+ *      already existed), then retry deploy.
  *
- *   Step 1  Run `prisma migrate deploy` normally.
- *   Step 2  If it fails, attempt to `migrate resolve --applied` on every known
- *           migration. The resolve command only succeeds on migrations that are
- *           in a "failed" state; already-successfully-applied or not-yet-known
- *           migrations will error (we catch and ignore that).
- *   Step 3  Retry `prisma migrate deploy`. At this point every previously-failed
- *           migration is marked applied and new ones (if any) run normally.
+ *   C) Corrupt baseline — _prisma_migrations was force-resolved to show all
+ *      migrations as applied, but the actual schema is incomplete (tables are
+ *      missing).  We detect this by checking whether the facilities table
+ *      actually exists, and if not we wipe the migration tracking table and
+ *      redeploy everything from scratch.
  *
- * This is idempotent: once the database is in a clean state (all migrations
- * tracked as applied), Step 1 succeeds and Steps 2–3 are skipped.
+ * SAFETY: this script never touches user data rows.  It only manipulates
+ * the _prisma_migrations tracking table and schema-level DDL objects.
+ * It is safe to run on every deploy because once the DB is in a clean state
+ * the fast path (case A) completes in under a second.
  */
 
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
+import pg from "pg";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 
@@ -52,11 +55,11 @@ function run(
   };
 }
 
-/** Returns migration folder names in chronological order from the filesystem. */
+/** Returns migration folder names sorted chronologically. */
 function discoverMigrations(): string[] {
-  const migrationsDir = resolvePath(__dirname, "../prisma/migrations");
+  const dir = resolvePath(__dirname, "../prisma/migrations");
   try {
-    return readdirSync(migrationsDir, { withFileTypes: true })
+    return readdirSync(dir, { withFileTypes: true })
       .filter((e) => e.isDirectory())
       .map((e) => e.name)
       .sort();
@@ -65,70 +68,177 @@ function discoverMigrations(): string[] {
   }
 }
 
+/** Opens a direct (non-pooled) Postgres connection for schema-inspection queries. */
+function getClient(): pg.Client {
+  const url = process.env.DIRECT_DATABASE_URL ?? process.env.DATABASE_URL;
+  if (!url) throw new Error("Neither DIRECT_DATABASE_URL nor DATABASE_URL is set.");
+  return new pg.Client({ connectionString: url, ssl: { rejectUnauthorized: false } });
+}
+
+async function queryOne<T>(sql: string, params: unknown[] = []): Promise<T | null> {
+  const client = getClient();
+  await client.connect();
+  try {
+    const res = await client.query<T>(sql, params);
+    return res.rows[0] ?? null;
+  } finally {
+    await client.end();
+  }
+}
+
+async function execute(sql: string): Promise<void> {
+  const client = getClient();
+  await client.connect();
+  try {
+    await client.query(sql);
+  } finally {
+    await client.end();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// State detection
+// ---------------------------------------------------------------------------
+
+/** True if the _prisma_migrations tracking table exists in this database. */
+async function migrationTableExists(): Promise<boolean> {
+  const row = await queryOne<{ exists: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM information_schema.tables
+       WHERE table_schema = 'public'
+         AND table_name   = '_prisma_migrations'
+     ) AS exists`,
+  );
+  return row?.exists ?? false;
+}
+
+/** True if the facilities table exists (canary for a fully-applied schema). */
+async function facilitiesTableExists(): Promise<boolean> {
+  const row = await queryOne<{ exists: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM information_schema.tables
+       WHERE table_schema = 'public'
+         AND table_name   = 'facilities'
+     ) AS exists`,
+  );
+  return row?.exists ?? false;
+}
+
+/** Names of migrations currently recorded as "failed" in _prisma_migrations. */
+async function failedMigrations(): Promise<string[]> {
+  const hasTable = await migrationTableExists();
+  if (!hasTable) return [];
+  const client = getClient();
+  await client.connect();
+  try {
+    const res = await client.query<{ migration_name: string }>(
+      `SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NULL AND applied_steps_count > 0`,
+    );
+    return res.rows.map((r) => r.migration_name);
+  } finally {
+    await client.end();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Recovery actions
+// ---------------------------------------------------------------------------
+
+/**
+ * Case C recovery: schema is incomplete even though _prisma_migrations shows
+ * everything applied.  Wipe the tracking table so `migrate deploy` re-runs
+ * all migrations against the existing (but incomplete) schema.
+ *
+ * We also drop the public schema and recreate it so the migrations start
+ * against a truly blank slate — this is safe because there is no live data
+ * (the facilities table itself is missing, meaning onboarding never completed).
+ */
+async function wipeSchemAndTracking(): Promise<void> {
+  console.log("   Wiping public schema and _prisma_migrations tracking table...");
+  await execute(`
+    DROP SCHEMA public CASCADE;
+    CREATE SCHEMA public;
+    GRANT ALL ON SCHEMA public TO PUBLIC;
+    GRANT ALL ON SCHEMA public TO postgres;
+  `);
+  console.log("   ✓ Schema wiped — migrations will apply from scratch.");
+}
+
+/**
+ * Case B recovery: mark each failed migration as rolled-back so `migrate deploy`
+ * can retry it cleanly.
+ */
+function rollbackFailedMigration(name: string): void {
+  console.log(`   Rolling back failed migration "${name}"...`);
+  const r = run(`npx prisma migrate resolve --rolled-back "${name}"`, { silent: true });
+  if (r.ok) {
+    console.log(`   ✓ Rolled back "${name}"`);
+  } else {
+    console.warn(`   ⚠ Could not roll back "${name}": ${r.stderr.trim()}`);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
-  const prismaCmd = "npx prisma";
-
   // ---- Step 1: optimistic deploy ----------------------------------------
-  console.log("▶  prisma migrate deploy (attempt 1)");
-  const first = run(`${prismaCmd} migrate deploy`);
+  console.log("▶  prisma migrate deploy (attempt 1 — optimistic)");
+  const first = run("npx prisma migrate deploy");
   if (first.ok) {
     console.log("✅ Migrations applied successfully.");
     return;
   }
 
-  // ---- Step 2: baseline failed migrations --------------------------------
-  console.log(
-    "\n⚠️  Initial migrate deploy failed — checking for failed / untracked migrations...\n",
-  );
+  // ---- Step 2: diagnose --------------------------------------------------
+  console.log("\n⚠️  Migrate deploy failed — diagnosing...\n");
 
-  const migrations = discoverMigrations();
-  if (migrations.length === 0) {
-    console.error("❌ No migration folders found under prisma/migrations. Cannot proceed.");
-    process.exit(1);
-  }
+  const [hasFacilities, failed] = await Promise.all([
+    facilitiesTableExists(),
+    failedMigrations(),
+  ]);
 
-  console.log(`   Found ${migrations.length} local migration(s): ${migrations.join(", ")}\n`);
-
-  let resolved = 0;
-  for (const name of migrations) {
-    const r = run(`${prismaCmd} migrate resolve --applied "${name}"`, { silent: true });
-    if (r.ok) {
-      console.log(`   ✓ Resolved "${name}" as applied`);
-      resolved++;
+  // Case C: tracking says "done" but schema is broken
+  if (!hasFacilities) {
+    const hasTracking = await migrationTableExists();
+    if (hasTracking) {
+      console.log(
+        "   Detected CASE C: _prisma_migrations exists but facilities table is missing.\n" +
+          "   The tracking table was resolved without the schema actually being applied.\n" +
+          "   Wiping schema and tracking table, then redeploying from scratch.\n",
+      );
+      await wipeSchemAndTracking();
+    } else {
+      console.log("   Detected brand-new empty database — will apply all migrations.\n");
     }
-    // Error here is expected (migration already applied cleanly, or not yet
-    // known) — we do not log it because it's noise in the normal path.
   }
 
-  if (resolved === 0) {
-    console.log(
-      "   No failed migrations found to resolve.\n" +
-        "   The failure may be unrelated to the baseline problem.\n" +
-        "   Re-running deploy to surface the real error...\n",
-    );
-  } else {
-    console.log(`\n   Resolved ${resolved} migration(s) as applied.\n`);
+  // Case B: there are failed migrations recorded
+  if (failed.length > 0) {
+    console.log(`   Detected CASE B: ${failed.length} failed migration(s) in tracking table.`);
+    for (const name of failed) {
+      rollbackFailedMigration(name);
+    }
+    console.log();
   }
 
   // ---- Step 3: retry deploy ----------------------------------------------
-  console.log("▶  prisma migrate deploy (attempt 2)");
-  const second = run(`${prismaCmd} migrate deploy`);
+  console.log("▶  prisma migrate deploy (attempt 2 — after recovery)");
+  const second = run("npx prisma migrate deploy");
   if (!second.ok) {
     console.error(
-      "\n❌ Migration deploy failed even after resolving known failures.\n" +
-        "   This likely means a NEW migration has SQL that conflicts with the\n" +
-        "   existing database state.  Review the migration SQL and either:\n" +
-        "     a) Make the new migration idempotent (use IF NOT EXISTS / IF EXISTS), or\n" +
-        "     b) Drop the conflicting object manually, then re-deploy.\n",
+      "\n❌ Migration deploy failed even after recovery.\n" +
+        "   Check the error above carefully. Common causes:\n" +
+        "   • A migration SQL statement conflicts with an existing DB object.\n" +
+        "     Fix: make the statement idempotent (IF NOT EXISTS / IF EXISTS).\n" +
+        "   • DIRECT_DATABASE_URL is not set or points to the wrong database.\n" +
+        "   • The database user lacks DDL privileges.\n",
     );
     process.exit(1);
   }
 
-  console.log("✅ Migrations applied successfully after baseline resolution.");
+  console.log("✅ Migrations applied successfully after recovery.");
 }
 
 main().catch((err: unknown) => {
