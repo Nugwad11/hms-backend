@@ -5,19 +5,27 @@ services:
     region: oregon
     plan: starter
 
-    # Build: compile TypeScript → dist/
-    buildCommand: npm ci && npm run build
+    # Build:
+    #   1. Install all deps (including devDeps — tsx is needed by migrate-deploy.ts)
+    #   2. Run the smart migration script (resolves any failed/untracked migrations,
+    #      then applies any new ones)
+    #   3. Compile TypeScript → dist/
+    #
+    # Running migrations at build time (not start time) gives you a longer timeout,
+    # clearer logs, and means a failed migration blocks the deploy rather than
+    # leaving a half-started server behind.
+    buildCommand: npm ci && npm run migrate:deploy && npm run build
 
-    # Start: prestart hook runs `prisma migrate deploy && prisma generate` first
+    # Start: prestart hook still runs generate (fast, no DB) for safety
     startCommand: npm start
 
     envVars:
       - key: NODE_ENV
         value: production
       - key: DATABASE_URL
-        sync: false          # set in Render dashboard — pooled URL (PgBouncer)
+        sync: false   # Pooled URL — used by the app at runtime
       - key: DIRECT_DATABASE_URL
-        sync: false          # set in Render dashboard — direct connection for migrations
+        sync: false   # Direct (non-pooled) URL — REQUIRED by prisma migrate deploy
       - key: JWT_SECRET
         sync: false
       - key: REFRESH_TOKEN_SECRET
